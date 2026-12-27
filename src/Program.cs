@@ -68,9 +68,11 @@ static class Preview
     {
         Directory.CreateDirectory(dir);
         ApplicationConfiguration.Initialize();
-        using var f = new FlyoutPanel { Toggle = () => { }, OpenDiscord = () => { }, ToggleDiscord = () => { }, ToggleRoblox = () => { }, ToggleAll = () => { }, EditSites = () => { }, ToggleAutostart = () => { }, Quit = () => { }, InstallUpdate = () => { }, CheckUpdate = () => { }, DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo() };
+        using var f = new FlyoutPanel { Toggle = () => { }, OpenDiscord = () => { }, ToggleDiscord = () => { }, ToggleRoblox = () => { }, ToggleAll = () => { }, EditSites = () => { }, ToggleAutostart = () => { }, ToggleTheme = () => { }, Quit = () => { }, InstallUpdate = () => { }, CheckUpdate = () => { }, DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo() };
         (AppState S, bool Set, bool All)[] all = [(AppState.On, false, false), (AppState.Off, false, false), (AppState.Preparing, false, false), (AppState.Problem, false, false), (AppState.On, true, false), (AppState.Off, true, true)];
-        var shots = all.Select(a => f.Preview(new(a.S, false, true, true, true, a.S == AppState.On, a.All, a.S == AppState.On ? "Yeni sürüm hazır: 1.8.0" : a.S == AppState.Off ? "İndiriliyor %42" : null, "Sürüm 1.8.0 · Güncel"), a.Set)).ToList();
+        foreach (bool dark in new[] { true, false })
+        {
+        var shots = all.Select(a => f.Preview(new(a.S, false, true, true, true, a.S == AppState.On, a.All, a.S == AppState.On ? "Yeni sürüm hazır: 2.0.0" : a.S == AppState.Off ? "İndiriliyor %42" : null, "Sürüm 1.9.0 · Güncel", dark), a.Set)).ToList();
         using var sheet = new Bitmap(shots.Sum(s => s.Width + 24), shots[0].Height + 150);
         using (var g = Graphics.FromImage(sheet))
         {
@@ -78,16 +80,17 @@ static class Preview
             foreach (var s in shots) { g.DrawImage(s, x, 12, s.Width, s.Height); x += s.Width + 24; }
             x = 12; foreach (var st in Enum.GetValues<AppState>()) foreach (int z in new[] { 16, 32, 96 }) { using var i = IconArt.Render(z, st); g.DrawImage(i, x, shots[0].Height + 30, z, z); x += z + 14; }
         }
-        sheet.Save(Path.Combine(dir, "panel.png"));
+        sheet.Save(Path.Combine(dir, dark ? "panel.png" : "panel-acik.png"));
+        }
         {   // tıklama ve klavye denemesi
             var log = new List<string>(); void Did(string n) => log.Add("    -> " + n);
-            using var c = new FlyoutPanel { Toggle = () => Did("Toggle"), OpenDiscord = () => Did("OpenDiscord"), ToggleDiscord = () => Did("ToggleDiscord"), ToggleRoblox = () => Did("ToggleRoblox"), ToggleAll = () => Did("ToggleAll"), EditSites = () => Did("EditSites"), ToggleAutostart = () => Did("ToggleAutostart"), Quit = () => Did("Quit"), InstallUpdate = () => Did("Update"), CheckUpdate = () => Did("CheckUpdate") };
-            c.Bind(new(AppState.On, false, true, false, true, true, false, "Yeni sürüm hazır: 1.8.0", "Sürüm 1.8.0 · Güncel")); c.TryKey(Keys.None);
-            foreach (var (n, x, y) in new[] { ("ay", 160f, 172f), ("boşluk", 20f, 300f), ("çıkış", 290f, 28f), ("güncelle", 160f, 356f), ("ayarlara gir", 160f, 400f), ("sürüm", 160f, 406f), ("discord", 80f, 100f), ("discord aç", 220f, 105f), ("roblox", 280f, 160f), ("tümü", 100f, 215f), ("kendi", 100f, 265f), ("başlat", 100f, 350f), ("ay yeri", 160f, 420f), ("geri", 27f, 28f) }) { log.Add($"{n}:"); log.Add("  " + c.TryClick(x, y)); }
+            using var c = new FlyoutPanel { Toggle = () => Did("Toggle"), OpenDiscord = () => Did("OpenDiscord"), ToggleDiscord = () => Did("ToggleDiscord"), ToggleRoblox = () => Did("ToggleRoblox"), ToggleAll = () => Did("ToggleAll"), EditSites = () => Did("EditSites"), ToggleAutostart = () => Did("ToggleAutostart"), ToggleTheme = () => Did("ToggleTheme"), Quit = () => Did("Quit"), InstallUpdate = () => Did("Update"), CheckUpdate = () => Did("CheckUpdate") };
+            c.Bind(new(AppState.On, false, true, false, true, true, false, "Yeni sürüm hazır: 2.0.0", "Sürüm 1.9.0 · Güncel")); c.TryKey(Keys.None);
+            foreach (var (n, x, y) in new[] { ("ay", 160f, 172f), ("boşluk", 20f, 300f), ("çıkış", 290f, 28f), ("güncelle", 160f, 367f), ("ayarlara gir", 160f, 428f), ("sürüm", 160f, 444f), ("discord", 80f, 100f), ("discord aç", 220f, 105f), ("roblox", 280f, 160f), ("tümü", 100f, 215f), ("kendi", 100f, 265f), ("başlat", 100f, 350f), ("tema", 100f, 399f), ("alt boşluk", 160f, 463f), ("geri", 27f, 28f) }) { log.Add($"{n}:"); log.Add("  " + c.TryClick(x, y)); }
             foreach (var k in new[] { Keys.Tab, Keys.Enter, Keys.Tab, Keys.Enter, Keys.Tab, Keys.Tab, Keys.Space, Keys.Escape }) { log.Add($"[{k}]"); log.Add("  " + c.TryKey(k)); }
             File.WriteAllLines(Path.Combine(dir, "etkilesim.txt"), log);
         }
-        using (var sf = new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", ["wattpad.com", "ornek.com"])) { sf.Opacity = 0; sf.ShowInTaskbar = false; sf.Show(); using var b = new Bitmap(sf.Width, sf.Height); sf.DrawToBitmap(b, new(Point.Empty, sf.Size)); b.Save(Path.Combine(dir, "siteler.png")); }
+        using (var sf = new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", ["wattpad.com", "ornek.com"], false)) { sf.Opacity = 0; sf.ShowInTaskbar = false; sf.Show(); using var b = new Bitmap(sf.Width, sf.Height); sf.DrawToBitmap(b, new(Point.Empty, sf.Size)); b.Save(Path.Combine(dir, "siteler.png")); }
         WriteIco(Path.Combine(dir, "simge.ico"));
     }
 

@@ -9,9 +9,9 @@ sealed class SitesForm : Form
     readonly Theme _t;
     public List<string> Result { get; private set; } = [];
 
-    public SitesForm(string title, string hint, IEnumerable<string> sites)
+    public SitesForm(string title, string hint, IEnumerable<string> sites, bool dark)
     {
-        _t = Theme.Night;
+        _t = Theme.Of(dark);
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new(96, 96);
         Text = title; _hint.Text = hint; ClientSize = new(360, 420); FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterScreen; Font = new("Segoe UI", 10.5f); Padding = new(18, 14, 18, 16);

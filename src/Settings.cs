@@ -18,6 +18,7 @@ public sealed class Settings
     public List<string> Sites { get; set; } = [];
     /// <summary>"Tüm yasaklı siteler" açıkken dokunulmayacak siteler.</summary>
     public List<string> Excluded { get; set; } = [];
+    public bool DarkTheme { get; set; } = true;
     public int Version { get; set; }
     /// <summary>Bildirimi gösterilmiş son sürüm; her sürüm için bir kez haber verilir.</summary>
     public string? NotifiedVersion { get; set; }

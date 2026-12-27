@@ -46,7 +46,7 @@ sealed class TrayApp : ApplicationContext
             Toggle = async () => await ToggleAsync(), OpenDiscord = () => Try(OpenDiscord), EditSites = () => Try(EditSites),
             ToggleDiscord = () => Choose(() => _cfg.Discord = !_cfg.Discord), ToggleRoblox = () => Choose(() => _cfg.Roblox = !_cfg.Roblox),
             ToggleAll = () => Choose(() => _cfg.AllBlocked = !_cfg.AllBlocked),
-            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo(),
+            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, ToggleTheme = () => { _cfg.DarkTheme = !_cfg.DarkTheme; Try(_cfg.Save); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo(),
         };
 
         // Sağ tık: kısa menü. Günlük yalnızca Shift basılıyken görünür.
@@ -220,8 +220,8 @@ sealed class TrayApp : ApplicationContext
     void EditSites()
     {
         using var f = _cfg.AllBlocked
-            ? new SitesForm("Hariç tutulan siteler", "Bu sitelere hiç dokunulmaz", _cfg.Excluded)
-            : new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", _cfg.Sites);
+            ? new SitesForm("Hariç tutulan siteler", "Bu sitelere hiç dokunulmaz", _cfg.Excluded, _cfg.DarkTheme)
+            : new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", _cfg.Sites, _cfg.DarkTheme);
         if (f.ShowDialog() != DialogResult.OK) return;
         Choose(() => { if (_cfg.AllBlocked) _cfg.Excluded = f.Result; else _cfg.Sites = f.Result; });
     }
@@ -294,7 +294,7 @@ sealed class TrayApp : ApplicationContext
     }
 
     void Refresh() => _panel.Bind(new(_state, _noInternet, DiscordApp.Installed, AutostartOn(), _cfg.Discord, _cfg.Roblox, _cfg.AllBlocked,
-        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : "")));
+        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme));
 
     // ---- güncelleme ----
     async Task CheckUpdateAsync(bool manual)
