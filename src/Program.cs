@@ -73,7 +73,7 @@ static class Preview
         (AppState S, int Set, bool All)[] all = [(AppState.On, 0, false), (AppState.Off, 0, false), (AppState.Problem, 0, false), (AppState.On, 1, false), (AppState.Off, 1, true), (AppState.On, 2, false), (AppState.On, 3, false)];
         foreach (bool dark in new[] { true, false })
         {
-        var shots = all.Select(a => f.Preview(new(a.S, false, true, true, true, a.S == AppState.On, a.All, a.S == AppState.On ? "Yeni sürüm hazır: 2.0.0" : a.S == AppState.Off ? "İndiriliyor %42" : null, "Sürüm 1.12.1 · Güncel", dark, true, true, "Superonline", 16, a.S == AppState.Problem ? null : 29), a.Set)).ToList();
+        var shots = all.Select(a => f.Preview(new(a.S, false, true, true, true, a.S == AppState.On, a.All, a.S == AppState.On ? "Yeni sürüm hazır: 2.0.0" : a.S == AppState.Off ? "İndiriliyor %42" : null, "Sürüm 1.12.5 · Güncel", dark, true, true, "Superonline", 16, a.S == AppState.Problem ? null : 29), a.Set)).ToList();
         using var sheet = new Bitmap(shots.Sum(s => s.Width + 24), shots[0].Height + 150);
         using (var g = Graphics.FromImage(sheet))
         {
@@ -89,7 +89,7 @@ static class Preview
             for (int i = 0; i < Palette.All.Length; i++) for (int d = 0; d < 2; d++)
             {
                 var q = Palette.All[i]; var t = Theme.Of(d == 0, q.Id); int k = 0;
-                foreach (int page in new[] { 0, 3 }) { using var b = f.Preview(new(page == 0 && d == 1 ? AppState.Off : AppState.On, false, true, true, true, true, false, page == 0 ? "Yeni sürüm hazır: 2.0.0" : null, "Sürüm 1.12.1 · Güncel", d == 0, true, false, "Superonline", 16, 29, q.Id), page); g.DrawImage(b, i % 5 * 440 + k++ * 216 + 4, (i / 5 * 2 + d) * 345 + 4, 211, 330); }
+                foreach (int page in new[] { 0, 3 }) { using var b = f.Preview(new(page == 0 && d == 1 ? AppState.Off : AppState.On, false, true, true, true, true, false, page == 0 ? "Yeni sürüm hazır: 2.0.0" : null, "Sürüm 1.12.5 · Güncel", d == 0, true, false, "Superonline", 16, 29, q.Id), page); g.DrawImage(b, i % 5 * 440 + k++ * 216 + 4, (i / 5 * 2 + d) * 345 + 4, 211, 330); }
                 marks.Add($"{q.Name,-8} {(d == 0 ? "karanlık" : "açık    ")} yazı/kart {Palette.Contrast(t.Text, t.Card):0.0} soluk/kart {Palette.Contrast(t.Soft, t.Card):0.0} soluk/gök {Palette.Contrast(t.Soft, t.SkyBottom):0.0} sekme {Palette.Contrast(t.OnAccent, t.Accent):0.0} altın/kart {Palette.Contrast(t.Gold, t.Card):0.0} anahtar açık/kapalı {Palette.Contrast(t.Accent, t.Card):0.0}/{Palette.Contrast(t.Track, t.Card):0.0}");
             }
             sheet.Save(Path.Combine(dir, "renkler.png")); File.WriteAllLines(Path.Combine(dir, "okunaklilik.txt"), marks);
@@ -97,7 +97,7 @@ static class Preview
         {   // tıklama ve klavye denemesi
             var log = new List<string>(); void Did(string n) => log.Add("    -> " + n);
             using var c = new FlyoutPanel { Toggle = () => Did("Toggle"), OpenDiscord = () => Did("OpenDiscord"), ToggleDiscord = () => Did("ToggleDiscord"), ToggleRoblox = () => Did("ToggleRoblox"), ToggleAll = () => Did("ToggleAll"), EditSites = () => Did("EditSites"), ToggleAutostart = () => Did("ToggleAutostart"), ToggleTheme = () => Did("ToggleTheme"), TogglePing = () => Did("TogglePing"), ToggleLoss = () => Did("ToggleLoss"), PickColor = c => Did("PickColor " + c), Quit = () => Did("Quit"), InstallUpdate = () => Did("Update"), CheckUpdate = () => Did("CheckUpdate") };
-            c.Bind(new(AppState.On, false, true, false, true, true, false, "Yeni sürüm hazır: 2.0.0", "Sürüm 1.12.1 · Güncel")); c.TryKey(Keys.None);
+            c.Bind(new(AppState.On, false, true, false, true, true, false, "Yeni sürüm hazır: 2.0.0", "Sürüm 1.12.5 · Güncel")); c.TryKey(Keys.None);
             foreach (var (n, x, y) in new[] { ("ay", 160f, 176f), ("boşluk", 20f, 330f), ("çıkış", 290f, 28f), ("güncelle", 160f, 411f), ("ayarlara gir", 160f, 460f), ("discord", 80f, 130f), ("discord aç", 220f, 131f), ("roblox", 280f, 185f), ("tümü", 100f, 240f), ("kendi", 100f, 293f), ("site altı boş", 160f, 400f), ("sekme gösterge", 160f, 73f), ("ping", 100f, 130f), ("kayıp", 100f, 185f), ("eski roblox yeri boş", 100f, 240f), ("sekme genel", 260f, 73f), ("başlat", 100f, 130f), ("tema", 100f, 185f), ("mor", 159f, 235f), ("lacivert", 189f, 235f), ("mavi", 219f, 235f), ("turkuaz", 249f, 235f), ("yeşil", 279f, 235f), ("altın", 159f, 265f), ("turuncu", 189f, 265f), ("kırmızı", 219f, 265f), ("pembe", 249f, 265f), ("siyah", 279f, 265f), ("renk yazısı", 40f, 250f), ("sürüm", 160f, 312f), ("sekme siteler", 60f, 73f), ("geri", 27f, 28f) }) { log.Add($"{n}:"); log.Add("  " + c.TryClick(x, y)); }
             foreach (var k in new[] { Keys.Tab, Keys.Enter, Keys.Tab, Keys.Enter, Keys.Tab, Keys.Tab, Keys.Space, Keys.Escape }) { log.Add($"[{k}]"); log.Add("  " + c.TryKey(k)); }
             File.WriteAllLines(Path.Combine(dir, "etkilesim.txt"), log);

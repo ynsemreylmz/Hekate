@@ -2,90 +2,91 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
-using System.Text;
 using Hekate.Core;
 using Microsoft.Win32;
 
 namespace Hekate;
 
-/// <summary>Görev çubuğunda, simgelerin hemen solunda duran ping ve paket kaybı göstergesi.</summary>
-sealed class Meter : Form
+/// <summary>
+/// Simgelerin hemen solunda duran ping ve paket kaybı göstergesi. Görev çubuğunun alt penceresidir: çubukla birlikte kayar, gizlenir ve menülerin altında kalır.
+/// Alt pencere explorer ile aynı girdi kuyruğunu paylaşır; Hekate'nin işleri görev çubuğunu bekletmesin diye kendi iş parçacığında yaşar.
+/// </summary>
+sealed class Meter : IDisposable
 {
     const int PingW = 66, LossW = 50, Between = 2, Gap = 6;
     static int WidthOf(bool ping, bool loss) => ping && loss ? PingW + Between + LossW : ping ? PingW : LossW;
-    readonly System.Windows.Forms.Timer _place = new() { Interval = 500 };
-    readonly ToolTip _tip = new() { InitialDelay = 300, ReshowDelay = 100 };
-    readonly WinEventProc _onForeground;
-    readonly nint _hook;
+    readonly Thread _thread;
+    readonly SynchronizationContext? _owner = SynchronizationContext.Current;
+    readonly ManualResetEventSlim _ready = new();
+    readonly Action _click;
+    SynchronizationContext _ui = null!;
+    Child _win = null!;
     LinkStats _s;
-    string _isp = "";
-    bool _ping, _loss;
-    Rectangle _at;
-    bool _light;
+    string _isp = "", _tipText = "";
+    bool _ping, _loss, _light;
+    Rectangle _at;                   // çubuğun içindeki yeri
     int _tick;
 
     public Meter(Action click, bool ping, bool loss)
     {
-        (_ping, _loss) = (ping, loss);
-        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; AutoScaleMode = AutoScaleMode.None;
-        Text = "Hekate ping"; Cursor = Cursors.Hand;
-        MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) click(); };
-        _place.Tick += (_, _) => Place();
-        _onForeground = (_, _, _, _, _, _, _) => Place();      // görev çubuğuna tıklanınca altında kalmasın
-        _hook = SetWinEventHook(3, 3, 0, _onForeground, 0, 0, 2);
-        _ = Handle;
-        Place(); _place.Start();
+        (_click, _ping, _loss) = (click, ping, loss);
+        _thread = new(Run) { IsBackground = true, Name = "gösterge" };
+        _thread.SetApartmentState(ApartmentState.STA);
+        _thread.Start(); _ready.Wait();
     }
 
-    protected override bool ShowWithoutActivation => true;
-    protected override CreateParams CreateParams { get { var c = base.CreateParams; c.ExStyle |= 0x80000 | 0x8000000 | 0x80 | 0x8; return c; } }   // katmanlı, odak almaz, Alt+Tab'da yok, üstte
+    void Run()
+    {
+        _ui = new WindowsFormsSynchronizationContext(); SynchronizationContext.SetSynchronizationContext(_ui);
+        _win = new(this);
+        using var place = new System.Windows.Forms.Timer { Interval = 500 };
+        place.Tick += (_, _) => Place();
+        _ui.Post(_ => Place(), null); place.Start();
+        _ready.Set();
+        Application.Run();
+        _win.Drop();
+    }
 
-    public void Choose(bool ping, bool loss) { (_ping, _loss) = (ping, loss); _tick = 0; Place(); Tip(); }
+    public void Choose(bool ping, bool loss) => _ui.Post(_ => { (_ping, _loss) = (ping, loss); _tick = 0; Place(); Tip(); }, null);
 
-    public void Bind(LinkStats s, string? isp, int? ispMs)
+    public void Bind(LinkStats s, string? isp, int? ispMs) => _ui.Post(_ =>
     {
         var line = ispMs is { } ms ? $"{isp ?? "Sağlayıcı"}: {ms} ms" : isp ?? "";
-        if (IsDisposed || s == _s && line == _isp) return;
+        if (s == _s && line == _isp) return;
         bool paint = s != _s;
         _s = s; _isp = line;
         if (paint) Paint();
         Tip();
-    }
+    }, null);
+
+    public void Dispose() { _ui.Post(_ => Application.ExitThread(), null); _thread.Join(2000); }
 
     void Tip()
     {
         string ping = _s.Ping is { } p ? $"İnternet: {p} ms" : "İnternet: yanıt yok", loss = _s.Loss is { } l ? $"Paket kaybı: %{l} (son 1 dakika)" : "Paket kaybı: ölçülemiyor";
-        _tip.SetToolTip(this, (_isp.Length > 0 ? _isp + "\n" : "") + (_ping && _loss ? ping + "\n" + loss : _ping ? ping : loss));
+        _tipText = (_isp.Length > 0 ? _isp + "\n" : "") + (_ping && _loss ? ping + "\n" + loss : _ping ? ping : loss);
     }
 
     // ---- yer ----
     void Place()
     {
-        if (IsDisposed) return;
         nint bar = FindWindowW("Shell_TrayWnd", null), tray = bar == 0 ? 0 : FindWindowExW(bar, 0, "TrayNotifyWnd", null);
-        if (tray == 0 || !IsWindowVisible(bar) || !GetWindowRect(bar, out var b) || !GetWindowRect(tray, out var t) || b.Width < b.Height || Hidden(b) || FullScreen(b)) { if (Visible) Hide(); return; }
+        if (tray == 0 || !GetWindowRect(bar, out var b) || !GetWindowRect(tray, out var t) || b.Width < b.Height) { _win.Drop(); return; }
+        if (!_win.In(bar)) { _win.Drop(); _at = default; if (!_win.Enter(bar)) return; }      // ilk açılış ya da explorer yeniden başladı
+
         float k = GetDpiForWindow(bar) / 96f;
         var size = new Size((int)(WidthOf(_ping, _loss) * k), b.Height);
         int gap = (int)(Gap * k), x = t.Left - size.Width - gap;
-        if (_tick++ % 4 == 0 || !Visible) x = Dodge(bar, b, new(new(x, b.Top), size), gap); else x = Math.Min(x, _at.X);
-        var at = new Rectangle(new(x, b.Top), size);
-        bool light = LightTaskbar(), moved = at != _at, redraw = at.Size != _at.Size || light != _light || !Visible;
+        if (_tick++ % 4 == 0 && OnScreen(b)) x = Dodge(bar, b, new(new(x, b.Top), size), gap); else if (_at.Width > 0) x = Math.Min(x, b.Left + _at.X);
+        var at = new Rectangle(new(x - b.Left, 0), size);
+        bool light = LightTaskbar(), moved = at != _at, redraw = at.Size != _at.Size || light != _light;
         _at = at; _light = light;
-        if (!Visible) Show();
-        SetWindowPos(Handle, -1, at.X, at.Y, at.Width, at.Height, 0x10 | (moved ? 0u : 0x3u));
-        if (redraw || moved) Paint();
+        if (redraw) Paint();
+        if (moved || GetWindow(_win.Handle, 3) != 0) SetWindowPos(_win.Handle, 0, at.X, at.Y, at.Width, at.Height, 0x50);
     }
 
-    /// <summary>Kendiliğinden gizlenen görev çubuğu ekranın dışına kaymışsa.</summary>
-    static bool Hidden(Rect b) { var s = Screen.PrimaryScreen!.Bounds; return b.Top >= s.Bottom - 6 || b.Bottom <= s.Top + 6; }
-
-    static bool FullScreen(Rect bar)
-    {
-        nint f = GetForegroundWindow();
-        if (f == 0 || !GetWindowRect(f, out var r)) return false;
-        var s = Screen.PrimaryScreen!.Bounds;
-        return r.Left <= s.Left && r.Top <= s.Top && r.Right >= s.Right && r.Bottom >= s.Bottom && ClassOf(f) is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "XamlExplorerHostIslandWindow" or "ForegroundStaging");
-    }
+    /// <summary>Çubuk şu an ekranda tam görünüyor mu? Gizliyken komşu göstergeler aranmaz, son yer korunur.</summary>
+    static bool OnScreen(Rect b) { var s = Screen.PrimaryScreen!.Bounds; return b.Top >= s.Top - 2 && b.Bottom <= s.Bottom + 2; }
 
     /// <summary>Aynı yerde başka bir programın göstergesi varsa onun soluna geçer.</summary>
     int Dodge(nint bar, Rect b, Rectangle me, int gap)
@@ -94,7 +95,7 @@ sealed class Meter : Form
         var others = new List<Rect>();
         bool Look(nint h, nint _)
         {
-            if (h == Handle || !IsWindowVisible(h) || !GetWindowRect(h, out var r)) return true;
+            if (h == _win.Handle || !IsWindowVisible(h) || !GetWindowRect(h, out var r)) return true;
             if (r.Top < b.Top - 4 || r.Bottom > b.Bottom + 4 || r.Width < 8 || r.Height < 8 || r.Width > b.Width / 3) return true;
             GetWindowThreadProcessId(h, out uint pid);
             if (pid == shell || pid == Environment.ProcessId) return true;
@@ -112,8 +113,6 @@ sealed class Meter : Form
         using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
         return k?.GetValue("SystemUsesLightTheme") is 1;
     }
-
-    static string ClassOf(nint h) { var s = new StringBuilder(64); GetClassNameW(h, s, 64); return s.ToString(); }
 
     // ---- çizim ----
     static Color Level(int? v, int good, int fair, bool light) => v is null ? (light ? Color.FromArgb(120, 120, 130) : Color.FromArgb(150, 150, 160))
@@ -153,44 +152,69 @@ sealed class Meter : Form
         }
     }
 
-    new void Paint()
+    void Paint()
     {
-        if (_at.Width <= 0) return;
+        if (_at.Width <= 0 || _win.Handle == 0) return;
         using var bmp = Draw(_s, _at.Size, _light, _ping, _loss);
         nint screen = GetDC(0), mem = CreateCompatibleDC(screen), hb = bmp.GetHbitmap(Color.FromArgb(0)), old = SelectObject(mem, hb);
         try
         {
-            var pos = _at.Location; var size = _at.Size; var zero = Point.Empty;
+            var size = _at.Size; var zero = Point.Empty;
             int blend = 0 | 0 << 8 | 255 << 16 | 1 << 24;      // AC_SRC_OVER, nokta başına saydamlık
-            UpdateLayeredWindow(Handle, screen, ref pos, ref size, mem, ref zero, 0, ref blend, 2);
+            UpdateLayeredWindow(_win.Handle, screen, 0, ref size, mem, ref zero, 0, ref blend, 2);
         }
         finally { SelectObject(mem, old); DeleteObject(hb); DeleteDC(mem); ReleaseDC(0, screen); }
     }
 
-    protected override void Dispose(bool disposing)
+    /// <summary>Görev çubuğunun içindeki pencere. Explorer kapanırsa Windows onu da siler; <see cref="Place"/> yenisini kurar.</summary>
+    sealed class Child(Meter m) : NativeWindow
     {
-        if (disposing) { _place.Dispose(); _tip.Dispose(); }
-        UnhookWinEvent(_hook);
-        base.Dispose(disposing);
+        readonly ToolTip _tip = new() { ShowAlways = true };
+        nint _bar;
+        bool _tracking;
+
+        public bool In(nint bar) => Handle != 0 && _bar == bar;
+
+        public bool Enter(nint bar)
+        {
+            try { CreateHandle(new() { Caption = "Hekate ping", Parent = bar, Style = 0x44000000, ExStyle = 0x8080000 }); _bar = bar; return true; }   // alt pencere; katmanlı, odak almaz
+            catch (System.ComponentModel.Win32Exception e) { Debug.WriteLine(e); return false; }                                                    // explorer tam o sırada kapanmış
+        }
+
+        public void Drop() { _tracking = false; if (Handle != 0) { _tip.Hide(this); DestroyHandle(); } _bar = 0; }
+
+        protected override void WndProc(ref Message w)
+        {
+            switch (w.Msg)
+            {
+                case 0x20: Cursor.Current = Cursors.Hand; w.Result = 1; return;            // WM_SETCURSOR
+                case 0x21: w.Result = 3; return;                                            // WM_MOUSEACTIVATE: odak alma
+                case 0x202: _tip.Hide(this); if (m._owner is { } o) o.Post(_ => m._click(), null); else m._click(); return;
+                case 0x200 when !_tracking: _tracking = true; Track(); break;
+                case 0x2A1: _tip.Show(m._tipText, this, 0, -(m._tipText.Count(c => c == '\n') + 1) * 16 - 14, 8000); return;   // WM_MOUSEHOVER
+                case 0x2A3: _tracking = false; _tip.Hide(this); return;                      // WM_MOUSELEAVE
+            }
+            base.WndProc(ref w);
+        }
+
+        void Track() { var t = new TrackMouse { Size = Marshal.SizeOf<TrackMouse>(), Flags = 3, Window = Handle, Hover = 300 }; TrackMouseEvent(ref t); }
     }
 
     struct Rect { public int Left, Top, Right, Bottom; public readonly int Width => Right - Left; public readonly int Height => Bottom - Top; }
+    struct TrackMouse { public int Size; public uint Flags; public nint Window; public uint Hover; }
     delegate bool EnumProc(nint h, nint l);
-    delegate void WinEventProc(nint hook, uint ev, nint h, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref TrackMouse t);
+    [DllImport("user32.dll")] static extern nint GetWindow(nint h, uint which);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowW(string cls, string? name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowExW(nint parent, nint after, string cls, string? name);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint h, StringBuilder s, int n);
     [DllImport("user32.dll")] static extern bool GetWindowRect(nint h, out Rect r);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(nint h);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint h);
-    [DllImport("user32.dll")] static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint h, out uint pid);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, nint l);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(nint h, EnumProc p, nint l);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint h, nint after, int x, int y, int w, int hh, uint flags);
-    [DllImport("user32.dll")] static extern nint SetWinEventHook(uint min, uint max, nint mod, WinEventProc p, uint pid, uint tid, uint flags);
-    [DllImport("user32.dll")] static extern bool UnhookWinEvent(nint hook);
-    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(nint h, nint dst, ref Point pos, ref Size size, nint src, ref Point from, int key, ref int blend, int flags);
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(nint h, nint dst, nint pos, ref Size size, nint src, ref Point from, int key, ref int blend, int flags);
     [DllImport("user32.dll")] static extern nint GetDC(nint h);
     [DllImport("user32.dll")] static extern int ReleaseDC(nint h, nint dc);
     [DllImport("gdi32.dll")] static extern nint CreateCompatibleDC(nint dc);
