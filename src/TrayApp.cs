@@ -53,7 +53,7 @@ sealed class TrayApp : ApplicationContext
         _sites = _cfg.ToSiteList(); _apps = InstalledApps(); LoadLogos();
         _panel = new()
         {
-            Toggle = async () => await ToggleAsync(), OpenApp = id => Try(() => OpenApp(id)), EditSites = () => Try(EditSites),
+            Toggle = async () => await ToggleAsync(), OpenApp = id => Try(() => OpenApp(id)), SaveSites = SaveSites,
             ToggleApp = id => Choose(() => _cfg.Apps[id] = !_cfg.IsOn(id)),
             ToggleAll = () => Choose(() => _cfg.AllBlocked = !_cfg.AllBlocked),
             ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, ToggleTheme = () => { _cfg.DarkTheme = !_cfg.DarkTheme; Try(_cfg.Save); Refresh(); }, TogglePing = () => { _cfg.PingMeter = !_cfg.PingMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, ToggleLoss = () => { _cfg.LossMeter = !_cfg.LossMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, StartCheck = async () => await CheckLineAsync(), FindApps = async () => await FindAppsAsync(), PickColor = c => { _cfg.Color = c; Try(_cfg.Save); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), 
@@ -239,14 +239,7 @@ sealed class TrayApp : ApplicationContext
     }, null);
 
     // ---- menü işlemleri ----
-    void EditSites()
-    {
-        using var f = _cfg.AllBlocked
-            ? new SitesForm("Hariç tutulan siteler", "Bu sitelere hiç dokunulmaz", _cfg.Excluded, Theme.Of(_cfg.DarkTheme, _cfg.Color))
-            : new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", _cfg.Sites, Theme.Of(_cfg.DarkTheme, _cfg.Color));
-        if (f.ShowDialog() != DialogResult.OK) return;
-        Choose(() => { if (_cfg.AllBlocked) _cfg.Excluded = f.Result; else _cfg.Sites = f.Result; });
-    }
+    void SaveSites(List<string> sites) => Choose(() => { if (_cfg.AllBlocked) _cfg.Excluded = sites; else _cfg.Sites = sites; });
 
     /// <summary>Seçimi kaydeder ve kapatıp açmaya gerek kalmadan uygular.</summary>
     void Choose(Action change) => Try(() =>
@@ -336,7 +329,7 @@ sealed class TrayApp : ApplicationContext
     }
 
     void Refresh() => _panel.Bind(new(_state, _noInternet, AutostartOn(), _cfg.AllBlocked,
-        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme, _cfg.PingMeter, _cfg.LossMeter, _provider?.Name, _provider?.Ms, _stats.Ping, Palette.Of(_cfg.Color).Id) { Check = _checkView, Apps = [.. AppList.All.Select(a => new AppRow(a.Id, a.Name, a.Color, _logos.GetValueOrDefault(a.Id), _cfg.IsOn(a.Id), AppList.IsInstalled(a)))] });
+        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme, _cfg.PingMeter, _cfg.LossMeter, _provider?.Name, _provider?.Ms, _stats.Ping, Palette.Of(_cfg.Color).Id) { Check = _checkView, Sites = _cfg.AllBlocked ? _cfg.Excluded : _cfg.Sites, Apps = [.. AppList.All.Select(a => new AppRow(a.Id, a.Name, a.Color, _logos.GetValueOrDefault(a.Id), _cfg.IsOn(a.Id), AppList.IsInstalled(a)))] });
 
     /// <summary>"Sorun nerede?" ölçümü. Panel kapansa da sürer.</summary>
     async Task CheckLineAsync()

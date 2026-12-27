@@ -11,6 +11,8 @@ sealed record PanelView(AppState State, bool NoInternet, bool Autostart, bool Al
 {
     public CheckView? Check { get; init; }
     public IReadOnlyList<AppRow> Apps { get; init; } = [];
+    /// <summary>Kullanıcının siteleri; "Tüm yasaklı siteler" açıkken hariç tutulanlar.</summary>
+    public IReadOnlyList<string> Sites { get; init; } = [];
 }
 
 /// <summary>Hazır bir uygulama: açıksa ana listede durur, kapalıysa yalnızca "Uygulamalar" sayfasında görünür.</summary>
@@ -20,14 +22,14 @@ sealed record AppRow(string Id, string Name, Color Color, Image? Logo, bool On, 
 sealed record CheckView(bool Running, LineReport? Report = null, bool AppsBusy = false, IReadOnlyList<AppRate>? Apps = null, string? AppsNote = null);
 
 /// <summary>İki sayfa: ana ekranda yalnızca ay (aç/kapat), ikincisinde site seçimi ve ayarlar.</summary>
-sealed class FlyoutPanel : Form
+sealed partial class FlyoutPanel : Form
 {
     const int W = 320, H = 500, Pad = 14, RowH = 54;
     const float MoonR = 74;
     static readonly PointF Moon = new(W / 2f, 176);
     sealed record Hit(string Id, RectangleF Rect, Action Run);
 
-    public required Action Toggle, ToggleAll, EditSites, ToggleAutostart, ToggleTheme, TogglePing, ToggleLoss, StartCheck, FindApps, Quit, InstallUpdate, CheckUpdate;
+    public required Action Toggle, ToggleAll, ToggleAutostart, ToggleTheme, TogglePing, ToggleLoss, StartCheck, FindApps, Quit, InstallUpdate, CheckUpdate;
     public required Action<string> PickColor, ToggleApp, OpenApp;
     public DateTime HiddenAt { get; private set; }
 
@@ -40,8 +42,9 @@ sealed class FlyoutPanel : Form
     static readonly (float X, float Y, float R, float Phase)[] Stars = MakeStars();
     string? _hover, _focus;
     bool _settings;      // seçim sayfası açık mı
-    bool _checking;      // ayarların üstünde "Sorun nerede?" sayfası açık mı
-    bool _apps;          // o üst sayfa "Uygulamalar" mı
+    enum Over { Check, Apps, Sites }
+    bool _checking;      // ayarların üstünde bir sayfa açık mı
+    Over _over;          // o sayfa hangisi: "Sorun nerede?", "Uygulamalar", "Kendi sitelerim"
     readonly Dictionary<string, float> _scroll = [];     // sığmayan listelerin kaydırması
     readonly Dictionary<string, (string List, float Top, float Bottom, float Room)> _spots = [];
     bool _asking;        // "Çıkılsın mı?" sorusu açık mı
@@ -56,6 +59,7 @@ sealed class FlyoutPanel : Form
         StartPosition = FormStartPosition.Manual; AutoScaleMode = AutoScaleMode.None; Text = "Hekate"; BackColor = _t.Back;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         _anim.Tick += (_, _) => Step();
+        SetUpBox();
     }
 
     protected override CreateParams CreateParams { get { var c = base.CreateParams; c.ExStyle |= 0x80; return c; } } // Alt+Tab'da görünmez
@@ -82,7 +86,7 @@ sealed class FlyoutPanel : Form
 
     public void Popup(bool check = false, bool ask = false)
     {
-        _hover = _focus = null; _scroll.Clear(); _apps = false; _asking = ask; _settings = _checking = check; _tabAt = _tab = check ? 1 : 0;
+        _box.Visible = false; _hover = _focus = null; _scroll.Clear(); _over = Over.Check; _asking = ask; _settings = _checking = check; _tabAt = _tab = check ? 1 : 0;
         Location = Screen.FromPoint(Cursor.Position).WorkingArea.Location; // doğru ekranın ölçeği alınsın
         _ = Handle; Fit(); SnapKnobs();
         _to.ApplyTo(this, roundPopup: true);
@@ -95,15 +99,16 @@ sealed class FlyoutPanel : Form
 
     void Ask(bool on) { _asking = on; _hover = _focus = null; Cursor = Cursors.Default; _anim.Start(); Invalidate(); }
     void Back() { if (_checking) GoCheck(false); else Go(false); }
-    void GoCheck(bool on, bool apps = false) { _checking = on; if (on) _apps = apps; _hover = _focus = null; _anim.Start(); Invalidate(); }
-    void Go(bool settings) { _settings = settings; _checking = false; _hover = _focus = null; _anim.Start(); Invalidate(); }
+    void GoCheck(bool on) { HideBox(); _checking = on; if (on) _over = Over.Check; _hover = _focus = null; _anim.Start(); Invalidate(); }
+    void GoOver(Over page) { GoCheck(true); _over = page; }
+    void Go(bool settings) { HideBox(); _settings = settings; _checking = false; _hover = _focus = null; _anim.Start(); Invalidate(); }
 
     void GoTab(int i) { _tab = Math.Clamp(i, 0, Tabs.Length - 1); _hover = null; _anim.Start(); Invalidate(); }
 
     void Step()
     {
         // Ay ve yıldızlar yalnızca ana ekran açıkken, Windows efektleri kapalı değilse kıpırdar.
-        bool move = _v.State == AppState.Preparing, idle = ((!_settings && _v.State == AppState.On || _checking && !_apps && _v.Check?.Running == true) && SystemInformation.UIEffectsEnabled);
+        bool move = _v.State == AppState.Preparing, idle = ((!_settings && _v.State == AppState.On || _checking && _over == Over.Check && _v.Check?.Running == true) && SystemInformation.UIEffectsEnabled);
         foreach (var (id, on) in Switches)
         {
             float to = on ? 1 : 0, d = to - _knob.GetValueOrDefault(id);
@@ -112,6 +117,7 @@ sealed class FlyoutPanel : Form
         if (Math.Abs(_tab - _tabAt) < .004f) _tabAt = _tab; else { _tabAt += (_tab - _tabAt) * .24f; move = true; }
         if (_fade < 1) { _fade = Math.Min(1, _fade + .07f); move = true; }
         _spin = (_spin + 5) % 360; _time += .002f * _anim.Interval;
+        PlaceBox();
         if (!move && !idle) _anim.Stop();
         int pace = move ? 15 : 33;                                   // ayın yavaş ışıması için bu kadarı yeter
         if (_anim.Interval != pace) _anim.Interval = pace;
@@ -163,7 +169,7 @@ sealed class FlyoutPanel : Form
         if (p < 1) Page(g, -W * ease, !_settings && !_asking, Home);
         float q = _knob["check"], over = q * q * (3 - 2 * q);
         if (p > 0 && q < 1) Page(g, W * (1 - ease) - W * over, _settings && !_checking && !_asking, Choices);
-        if (p > 0 && q > 0) Page(g, W * (1 - ease) + W * (1 - over), _settings && _checking && !_asking, _apps ? AppsPage : Check);
+        if (p > 0 && q > 0) Page(g, W * (1 - ease) + W * (1 - over), _settings && _checking && !_asking, _over switch { Over.Apps => AppsPage, Over.Sites => SitesPage, _ => Check });
         if (_knob["ask"] > 0) AskQuit(g);
     }
 
@@ -504,7 +510,7 @@ sealed class FlyoutPanel : Form
                 if (a.Installed && _v.State == AppState.On) Pill(g, "open:" + a.Id, new(row.Right - 70, row.Y + 12, 56, 30), "Aç", () => OpenApp(a.Id), main: true, px: 13, rad: 9);
             }
             var edit = Line(n);
-            Area(g, "apps", edit, () => GoCheck(true, apps: true), 14, null);
+            Area(g, "apps", edit, () => GoOver(Over.Apps), 14, null);
             if (n > 0) Separator(g, edit, 60);
             Badge(edit, (cx, cy) =>
             {   // dört kare
@@ -517,7 +523,7 @@ sealed class FlyoutPanel : Form
             Row(g, card, n + 1, "all", "Tüm yasaklı siteler", "Engeli kendisi bulur", ToggleAll, rc => Globe(g, rc));
 
             var own = Line(n + 2);
-            Area(g, "sites", own, EditSites, 14, null);
+            Area(g, "sites", own, OpenSites, 14, null);
             Separator(g, own, 60);
             Badge(own, (cx, cy) =>
             {   // artı / eksi
@@ -555,11 +561,11 @@ sealed class FlyoutPanel : Form
     }
 
     /// <summary>Ekrana sığmayan listeyi kaydırır; sığıyorsa olduğu gibi çizer.</summary>
-    void Scroller(Graphics g, string list, float height, Action draw)
+    void Scroller(Graphics g, string list, float height, Action draw, float top = RowTop)
     {
-        float room = H - Pad - RowTop, max = Math.Max(0, height - room), at = _scroll[list] = Math.Clamp(_scroll.GetValueOrDefault(list), 0, max);
+        float room = H - Pad - top, max = Math.Max(0, height - room), at = _scroll[list] = Math.Clamp(_scroll.GetValueOrDefault(list), 0, max);
         if (max == 0) { draw(); return; }
-        var view = new RectangleF(Pad, RowTop, W - 2 * Pad, room);
+        var view = new RectangleF(Pad, top, W - 2 * Pad, room);
         int first = _hits.Count; var s = g.Save();
         using (var round = IconArt.Rounded(view, 14)) g.SetClip(round, CombineMode.Intersect);
         g.TranslateTransform(0, -at);
@@ -568,11 +574,11 @@ sealed class FlyoutPanel : Form
         for (int i = first; i < _hits.Count; i++)
         {
             var h = _hits[i]; var r = h.Rect; r.Offset(0, -at);
-            _spots[h.Id] = (list, h.Rect.Top - RowTop, h.Rect.Bottom - RowTop, room);
+            _spots[h.Id] = (list, h.Rect.Top - top, h.Rect.Bottom - top, room);
             _hits[i] = h with { Rect = RectangleF.Intersect(r, view) };
         }
         float size = room * room / height;
-        using var bar = IconArt.Rounded(new(W - Pad + 4, RowTop + (room - size) * at / max, 4, size), 1.99f);
+        using var bar = IconArt.Rounded(new(W - Pad + 4, top + (room - size) * at / max, 4, size), 1.99f);
         using var ink = new SolidBrush(Color.FromArgb(110, _t.Soft)); g.FillPath(ink, bar);
     }
 
@@ -580,7 +586,7 @@ sealed class FlyoutPanel : Form
     {
         base.OnMouseWheel(e);
         if (_asking || !_settings) return;
-        var list = _checking ? _apps ? "apps" : null : _tab == 0 ? "sites" : null;
+        var list = _checking ? _over switch { Over.Apps => "apps", Over.Sites => "own", _ => null } : _tab == 0 ? "sites" : null;
         if (list is null) return;
         _scroll[list] = _scroll.GetValueOrDefault(list) - e.Delta / 120f * RowH;
         _hover = null; Invalidate();
@@ -809,17 +815,24 @@ sealed class FlyoutPanel : Form
     protected override bool ProcessCmdKey(ref Message m, Keys k)
     {
         string[] order = [.. _hits.Where(h => h.Id != "quit").Concat(_hits.Where(h => h.Id == "quit")).Select(h => h.Id)];
-        int i = Array.IndexOf(order, _focus);
+        if (BoxKey(ref m, k) is { } done) return done;
+        int i = Array.IndexOf(order, _box.Focused ? "field" : _focus);
         switch (k)
         {
             case Keys.Escape when _asking: Ask(false); return true;
             case Keys.Escape: if (_settings) Back(); else Dismiss(); return true;
-            case Keys.Tab or Keys.Down: _focus = order[(i + 1) % order.Length]; Reveal(); Invalidate(); return true;
-            case Keys.Tab | Keys.Shift or Keys.Up: _focus = order[(Math.Max(i, 0) + order.Length - 1) % order.Length]; Reveal(); Invalidate(); return true;
+            case Keys.Tab or Keys.Down: GoFocus(order[(i + 1) % order.Length]); return true;
+            case Keys.Tab | Keys.Shift or Keys.Up: GoFocus(order[(Math.Max(i, 0) + order.Length - 1) % order.Length]); return true;
             case Keys.Left or Keys.Right when _settings && !_checking && !_asking: GoTab(_tab + (k == Keys.Right ? 1 : -1)); return true;
             case Keys.Enter or Keys.Space: _hits.FirstOrDefault(h => h.Id == _focus)?.Run(); return true;
         }
         return base.ProcessCmdKey(ref m, k);
+    }
+
+    void GoFocus(string id)
+    {
+        if (id == "field") FocusBox(); else if (_box.Focused) LeaveBox();
+        _focus = id; Reveal(); Invalidate();
     }
 
 #if DEBUG
@@ -827,7 +840,7 @@ sealed class FlyoutPanel : Form
     /// <summary>Pencereye gerçek fare mesajı yollar (yalnızca deneme).</summary>
     public string TryClick(float x, float y) { SendMessageW(Handle, 0x202, 0, (int)(y * _k) << 16 | (int)(x * _k)); return Redraw(); }
     public string TryKey(Keys k) { var m = new Message(); ProcessCmdKey(ref m, k); return Redraw(); }
-    string Redraw() { SnapKnobs(); _tabAt = _tab; using var b = new Bitmap(W, H); using var g = Graphics.FromImage(b); Render(g); return $"{(_asking ? "soru+" : "")}{(_checking ? _apps ? "uygulamalar" : "sorun" : _settings ? "ayarlar" + _tab : "ana")}:{string.Join(',', _hits.Select(h => h.Id))} odak={_focus}"; }
+    string Redraw() { SnapKnobs(); _tabAt = _tab; using var b = new Bitmap(W, H); using var g = Graphics.FromImage(b); Render(g); return $"{(_asking ? "soru+" : "")}{(_checking ? _over switch { Over.Apps => "uygulamalar", Over.Sites => $"siteler({_siteNote})", _ => "sorun" } : _settings ? "ayarlar" + _tab : "ana")}:{string.Join(',', _hits.Select(h => h.Id))} odak={_focus}"; }
 
     /// <summary>Bir çizimin ortalama süresi (ms), 1,5 ölçekte.</summary>
     public double Cost(string color, int page)
@@ -843,11 +856,14 @@ sealed class FlyoutPanel : Form
         ? new AppRow(AppList.All[i].Id, AppList.All[i].Name, AppList.All[i].Color, AppList.All[i].Logo?.Invoke(), on?.Invoke(i) ?? true, true)
         : new AppRow("ornek" + i, "Örnek " + (i - 1), Color.FromArgb(60 + i * 37 % 150, 60 + i * 71 % 150, 60 + i * 53 % 150), null, on?.Invoke(i) ?? true, i % 2 == 0))];
 
+    public string TryAdd(string text) { AddSites(text); return Redraw(); }
+    public void Type(string text, string? note = null) { _box.Text = text; _siteNote = note; _siteBad = note != null; }
+
     public string TryWheel(int notches) { OnMouseWheel(new(MouseButtons.None, 0, 100, 200, notches * 120)); return Redraw() + " kayma=" + string.Join(' ', _scroll.Select(x => $"{x.Key}:{x.Value:0}")); }
 
     public Bitmap Preview(PanelView v, int page)
     {
-        _v = v.Apps.Count > 0 ? v : v with { Apps = Sample(2) }; _scroll.Clear(); _to = Theme.Of(v.Dark, v.Color); _fade = 1; _settings = page > 0; _apps = page == 6; _checking = page is 4 or 6; _asking = page == 5; if (_asking) _settings = false; _tabAt = _tab = Math.Clamp(page - 1, 0, 2); SnapKnobs(); _spin = 300; _time = page == 4 ? .61f : 1;   // ölçümde hareketli nokta iki durağın arasında görünsün
+        _v = v.Apps.Count > 0 ? v : v with { Apps = Sample(2) }; _scroll.Clear(); _to = Theme.Of(v.Dark, v.Color); _fade = 1; _settings = page > 0; _over = page switch { 6 => Over.Apps, 7 => Over.Sites, _ => Over.Check }; _checking = page is 4 or 6 or 7; _asking = page == 5; if (_asking) _settings = false; _tabAt = _tab = Math.Clamp(page - 1, 0, 2); SnapKnobs(); _spin = 300; _time = page == 4 ? .61f : 1;   // ölçümde hareketli nokta iki durağın arasında görünsün
         var bmp = new Bitmap(W * 2, H * 2);
         using var g = Graphics.FromImage(bmp); g.ScaleTransform(2, 2); Render(g, bmp);
         return bmp;
