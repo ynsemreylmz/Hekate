@@ -387,7 +387,7 @@ sealed class FlyoutPanel : Form
         bool cut = fault == Fault.Offline || fault is not (Fault.None or Fault.Silent or Fault.Busy or Fault.Somewhere) && r!.Net!.Lossy;
         const float top = 70, step = 46, cx = Pad + 24, node = 11, wide = 11;
         float at = c?.Running == true ? (float)(r?.Done ?? 0) : 0, reach = done ? 3 : at * 3;       // ölçerken yol ilerledikçe aydınlanır
-        Color hot = _t.Dark ? Color.FromArgb(255, 150, 128) : Color.FromArgb(182, 34, 40), lit = IconArt.Gold;
+        Color hot = Alarm(), lit = _t.Accent;
 
         for (int i = 1; i < 4; i++)
         {   // yol parçaları
@@ -407,7 +407,7 @@ sealed class FlyoutPanel : Form
         if (c?.Running == true && reach > .15f && SystemInformation.UIEffectsEnabled)
         {   // ölçülen yolda gidip gelen paket
             float y = top + step * reach * (.5f - .5f * MathF.Cos(_time * 2.2f)), n = y - top - MathF.Round((y - top) / step) * step;
-            if (Math.Abs(n) > node + 1) { using var b = new SolidBrush(Color.FromArgb(60, 40, 20)); g.FillEllipse(b, cx - 2.6f, y - 2.6f, 5.2f, 5.2f); }
+            if (Math.Abs(n) > node + 1) { using var b = new SolidBrush(_t.OnAccent); g.FillEllipse(b, cx - 2.6f, y - 2.6f, 5.2f, 5.2f); }
         }
         Stop(0, "Bu bilgisayar", null);
         Stop(1, "Modem", r?.Modem); Stop(2, _v.Provider ?? "Sağlayıcı", r?.Isp); Stop(3, "İnternet", r?.Net);
@@ -450,6 +450,15 @@ sealed class FlyoutPanel : Form
             Write(g, name, 14, true, here ? hot : _t.Text, new(cx + 24, cy - 19, 220, 20));
             Write(g, text, 12.5f, false, here ? hot : _t.Soft, new(cx + 24, cy, 220, 18));
         }
+    }
+
+    /// <summary>Sorunlu yerin rengi: normalde kırmızı. Seçilen renk kırmızıya yakınsa sağlam yoldan ayrılsın diye başka bir uyarı rengi.</summary>
+    Color Alarm()
+    {
+        Color[] warn = _t.Dark ? [Color.FromArgb(255, 150, 128), Color.FromArgb(255, 214, 92)] : [Color.FromArgb(182, 34, 40), Color.FromArgb(140, 88, 0), Color.FromArgb(166, 0, 112)];
+        double Far(Color c) => Math.Sqrt(Math.Pow(c.R - _t.Accent.R, 2) + Math.Pow(c.G - _t.Accent.G, 2) + Math.Pow(c.B - _t.Accent.B, 2));
+        int i = Array.FindIndex(warn, c => Far(c) > 75);
+        return i >= 0 ? warn[i] : warn.MaxBy(Far);
     }
 
     static string Ms(Spot s) => s.Typical < 1 ? "<1 ms" : $"{s.Typical} ms";
@@ -750,7 +759,8 @@ sealed class FlyoutPanel : Form
         g.FillPath(b1, path);
         float s = h - 6;
         float grow = _t.Glass ? 4 * v * (1 - v) : 0;                 // camda topuz kayarken büyür ve saydamlaşır
-        using var kb = new SolidBrush(Color.FromArgb((int)(255 - 110 * grow), 255, 255, 255));
+        var knob = Palette.Luminance(_t.Accent) > .6 ? Mix(Color.White, _t.OnAccent, v) : Color.White;   // çok açık vurgu üzerinde beyaz topuz seçilmez
+        using var kb = new SolidBrush(Color.FromArgb((int)(255 - 110 * grow), knob));
         g.FillEllipse(kb, x + 3 + (w - s - 6) * v - 3.5f * grow, y + 3 - 2 * grow, s + 7 * grow, s + 4 * grow);
         if (grow > .05f) { using var kp = new Pen(Color.FromArgb((int)(230 * grow), 255, 255, 255), 1.2f); g.DrawEllipse(kp, x + 3 + (w - s - 6) * v - 3.5f * grow, y + 3 - 2 * grow, s + 7 * grow, s + 4 * grow); }
     }
@@ -837,7 +847,7 @@ sealed class FlyoutPanel : Form
 
     public Bitmap Preview(PanelView v, int page)
     {
-        _v = v.Apps.Count > 0 ? v : v with { Apps = Sample(2) }; _scroll.Clear(); _to = Theme.Of(v.Dark, v.Color); _fade = 1; _settings = page > 0; _apps = page == 6; _checking = page is 4 or 6; _asking = page == 5; if (_asking) _settings = false; _tabAt = _tab = Math.Clamp(page - 1, 0, 2); SnapKnobs(); _spin = 300; _time = 1;
+        _v = v.Apps.Count > 0 ? v : v with { Apps = Sample(2) }; _scroll.Clear(); _to = Theme.Of(v.Dark, v.Color); _fade = 1; _settings = page > 0; _apps = page == 6; _checking = page is 4 or 6; _asking = page == 5; if (_asking) _settings = false; _tabAt = _tab = Math.Clamp(page - 1, 0, 2); SnapKnobs(); _spin = 300; _time = page == 4 ? .61f : 1;   // ölçümde hareketli nokta iki durağın arasında görünsün
         var bmp = new Bitmap(W * 2, H * 2);
         using var g = Graphics.FromImage(bmp); g.ScaleTransform(2, 2); Render(g, bmp);
         return bmp;

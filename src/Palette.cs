@@ -19,7 +19,8 @@ sealed record Palette(string Id, string Name, float Hue, float Sat, float Dim, C
         new("kirmizi", "Kırmızı", 354, .95f, .9f, Color.FromArgb(222, 54, 68)),
         new("pembe", "Pembe", 326, 1, 1, Color.FromArgb(240, 110, 184)),
         new("siyah", "Siyah", 240, .06f, .42f, Color.FromArgb(18, 18, 20)),
-        new("cam", "Liquid Glass", 226, .5f, .6f, Color.FromArgb(150, 200, 250)),
+        new("gri", "Gri", 220, .1f, 1.1f, Color.FromArgb(142, 146, 154)),
+        new("cam", "Liquid Glass", 226, .5f, .6f, Color.FromArgb(150, 200, 250)),   // hep sonda kalır
     ];
 
     public static Palette Of(string? id) => All.FirstOrDefault(p => p.Id == id) ?? All[0];

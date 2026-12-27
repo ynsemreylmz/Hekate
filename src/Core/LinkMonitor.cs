@@ -60,14 +60,6 @@ public sealed class LinkMonitor(Func<IPAddress, Task<int?>>? probe = null)
         return r.Where(x => x.Ms != null).OrderBy(x => x.Ms).Select(x => x.Target).FirstOrDefault();
     }
 
-    static async Task<int?> ProbeAsync(IPAddress ip)
-    {
-        try
-        {
-            using var p = new Ping();
-            var r = await p.SendPingAsync(ip, 950);
-            return r.Status == IPStatus.Success ? (int)r.RoundtripTime : null;
-        }
-        catch (Exception e) when (e is PingException or InvalidOperationException) { return null; }
-    }
+    static async Task<int?> ProbeAsync(IPAddress ip) =>
+        await Icmp.SendAsync(ip, 950) is { Status: IPStatus.Success } r ? (int)r.RoundtripTime : null;
 }

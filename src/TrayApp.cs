@@ -35,6 +35,7 @@ sealed class TrayApp : ApplicationContext
     UpdateManifest? _update;
     string? _updateText;
     string _updateNote = "";
+    bool _updateFailed;            // son kurulum tutmadı; düğmede yazar
     bool _updating;
 
     Meter? _meter;
@@ -83,10 +84,17 @@ sealed class TrayApp : ApplicationContext
         _updateTimer.Tick += async (_, _) => { _updateTimer.Interval = 24 * 3600 * 1000; Updater.CleanUp(); await CheckUpdateAsync(manual: false); };
 #if DEBUG
         if (Environment.GetEnvironmentVariable("HEKATE_OTOMATIK") == "1") _updateTimer.Interval = 3000;
+        if (Environment.GetEnvironmentVariable("HEKATE_ELLE") == "1") _tray.BalloonTipShown += (_, _) => Log("BİLDİRİM GÖSTERİLDİ");
+        if (Environment.GetEnvironmentVariable("HEKATE_ELLE") == "1")
+        {   // elle denetlemeyi dener: bildirim çıkmamalı
+            var hand = new System.Windows.Forms.Timer { Interval = 5000 };
+            hand.Tick += async (_, _) => { hand.Dispose(); await CheckUpdateAsync(manual: true); Log($"elle denetlendi: {_updateNote} / {_updateText}"); };
+            hand.Start();
+        }
 #endif
         _updateTimer.Start();
-        if (startArg == "--guncellendi") { Log($"{Updater.Current} sürümüne güncellendi"); Balloon($"Hekate {Updater.Current} sürümüne güncellendi.", ToolTipIcon.Info); }
-        if (startArg == "--guncellenemedi") { Log("Güncelleme kurulamadı, önceki sürüm geri kondu"); Balloon("Güncelleme kurulamadı, önceki sürümle devam ediliyor.", ToolTipIcon.Warning); }
+        if (startArg == "--guncellendi") { Log($"{Updater.Current} sürümüne güncellendi"); }
+        if (startArg == "--guncellenemedi") { Log("Güncelleme kurulamadı, önceki sürüm geri kondu"); _updateFailed = true; }
         _quitWait = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => _ui.Post(_ => ExitThread(), null), null, Timeout.Infinite, true);
         _showWait = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => _ui.Post(_ => ShowPanel(), null), null, Timeout.Infinite, false);
         Try(Guard.Start);
@@ -422,13 +430,18 @@ sealed class TrayApp : ApplicationContext
         {
             _update = await Updater.CheckAsync(CancellationToken.None);
             _updateNote = _update is null ? "Güncel" : "Yeni sürüm var";
-            _updateText = _update is null ? null : $"Yeni sürüm hazır: {_update.Version}";
+            _updateText = _update is null ? null : _updateFailed ? "Kurulamadı, yeniden dene" : $"Yeni sürüm hazır: {_update.Version}";
         }
         catch (Exception e) { Log("Güncelleme denetlenemedi: " + e.GetBaseException().Message); _updateNote = manual ? "Denetlenemedi" : ""; }
         if (_closing) return;
-        if (_update != null && _cfg.NotifiedVersion != _update.Version.ToString())
+        // Elle denetleyen ya da paneli açık olan sonucu zaten görüyor; ona bildirim gelmez.
+        if (_update?.Version.ToString() is { } found && (manual || _panel.Visible))
         {
-            _cfg.NotifiedVersion = _update.Version.ToString(); Try(_cfg.Save);
+            if (_cfg.NotifiedVersion != found) { _cfg.NotifiedVersion = found; Try(_cfg.Save); }
+        }
+        else if (_update != null && !_updateFailed && UpdateNotice.Due(_update.Version.ToString(), _cfg.NotifiedVersion, _cfg.NotifiedAt, DateTime.UtcNow))
+        {
+            _cfg.NotifiedVersion = _update.Version.ToString(); _cfg.NotifiedAt = DateTime.UtcNow; Try(_cfg.Save);
             Balloon($"Yeni sürüm hazır: {_update.Version}. Güncellemek için tıkla.", ToolTipIcon.Info);
         }
         Refresh();
@@ -453,8 +466,7 @@ sealed class TrayApp : ApplicationContext
         {
             _updating = false;
             Log("Güncelleme yapılamadı: " + e.GetBaseException().Message);
-            _updateText = "Güncellenemedi, yeniden dene"; Refresh();
-            if (e is IOException) Balloon(e.Message, ToolTipIcon.Error);
+            _updateText = e is UnauthorizedAccessException ? "Klasöre yazılamıyor, Hekate'yi taşı" : "Güncellenemedi, yeniden dene"; Refresh();
         }
     }
 

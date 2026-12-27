@@ -32,6 +32,10 @@ sealed record Theme(bool Dark, Color SkyTop, Color SkyBottom, Color Back, Color 
         t = new(dark, p.Tint(b.SkyTop, dark), p.Tint(b.SkyBottom, dark), p.Tint(b.Back, dark), p.Tint(b.Card, dark), p.Tint(b.Hover, dark), p.Tint(b.Line, dark),
             p.Tint(b.Text), p.Tint(b.Soft), p.Tint(b.Accent), p.Tint(b.OnAccent), p.Tint(b.Track, dark), b.Gold, b.Moon.Tint(p));
         if (p.Id == "siyah") t = dark ? t with { Accent = Color.FromArgb(222, 156, 44), OnAccent = Color.FromArgb(24, 18, 6) } : t with { Accent = Color.FromArgb(48, 48, 54) };   // gri düğme kapalı sanılmasın
+        if (p.Id == "gri") t = dark ? t with { Accent = Color.FromArgb(208, 212, 220), OnAccent = Color.FromArgb(26, 28, 32),   // gümüş: kapalı düğme sanılmasın
+                SkyTop = Color.FromArgb(32, 34, 38), SkyBottom = Color.FromArgb(56, 59, 65), Back = Color.FromArgb(40, 42, 47), Card = Color.FromArgb(75, 78, 86), Hover = Color.FromArgb(91, 95, 104),
+                Line = Color.FromArgb(100, 104, 113), Soft = Color.FromArgb(200, 203, 210), Track = Color.FromArgb(114, 118, 128) }   // siyahtan ayrılsın
+            : t with { Accent = Color.FromArgb(88, 94, 106), SkyTop = Color.FromArgb(238, 239, 242), SkyBottom = Color.FromArgb(208, 211, 217), Back = Color.FromArgb(228, 230, 234) };   // siyahın açık halinden ayrılsın
         if (p.Id == "lacivert" && !dark) t = t with { Accent = Color.FromArgb(44, 66, 156) };   // maviden ayrılsın
         if (p.Id == "altin" && dark) t = t with { Accent = Color.FromArgb(226, 178, 58) };   // hardal değil, altın
         if (p.Id == "cam") t = Clear(t);

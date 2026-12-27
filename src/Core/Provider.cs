@@ -86,14 +86,9 @@ public sealed class Provider(SecureDns dns)
 
     internal static async Task<(IPAddress? Ip, bool Reached, int Ms)> SendAsync(IPAddress to, int ttl)
     {
-        try
-        {
-            using var p = new Ping();
-            var w = Stopwatch.StartNew();
-            var r = await p.SendPingAsync(to, 800, new byte[32], new PingOptions(ttl, true));
-            bool ok = r.Status == IPStatus.Success;
-            return ok || r.Status is IPStatus.TtlExpired or IPStatus.TimeExceeded ? (r.Address, ok, ok ? (int)r.RoundtripTime : (int)w.ElapsedMilliseconds) : default;
-        }
-        catch (Exception e) when (e is PingException or InvalidOperationException) { return default; }
+        var w = Stopwatch.StartNew();
+        if (await Icmp.SendAsync(to, 800, ttl) is not { } r) return default;
+        bool ok = r.Status == IPStatus.Success;
+        return ok || r.Status is IPStatus.TtlExpired or IPStatus.TimeExceeded ? (r.Address, ok, ok ? (int)r.RoundtripTime : (int)w.ElapsedMilliseconds) : default;
     }
 }

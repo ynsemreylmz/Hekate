@@ -78,7 +78,7 @@ static class Updater
     static void CheckWritable(string dir)
     {
         try { using var f = new FileStream(Path.Combine(dir, $".hekate-{Guid.NewGuid():N}"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new IOException("Hekate'nin bulunduğu klasöre yazılamıyor. Dosyayı başka bir klasöre taşı."); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new UnauthorizedAccessException("Hekate'nin bulunduğu klasöre yazılamıyor. Dosyayı başka bir klasöre taşı."); }
     }
 
     /// <summary>Kurucu süreç: eskisinin kapanmasını bekler, dosyayı değiştirir, yenisi açılmazsa geri alır.</summary>

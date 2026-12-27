@@ -28,7 +28,7 @@ Yeni bir uygulama eklemek için [src/AppList.cs](src/AppList.cs) dosyasına bir 
 
 ## Görünüm
 
-Karanlık ve açık tema, on renk (mor, lacivert, mavi, turkuaz, yeşil, altın, turuncu, kırmızı, pembe, siyah) ve cam düğmeli Liquid Glass görünümü.
+Karanlık ve açık tema, on bir renk (mor, lacivert, mavi, turkuaz, yeşil, altın, turuncu, kırmızı, pembe, siyah, gri) ve cam düğmeli Liquid Glass görünümü.
 
 ![Renkler](taslak/renkler.png)
 

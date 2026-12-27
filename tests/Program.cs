@@ -198,8 +198,26 @@ if (args.Contains("--tumu"))
     await Task.WhenAll(new[] { "discord.com", "www.roblox.com", "www.wattpad.com" }.Select(h => Go(h, true)).Concat(new[] { "example.com", "github.com", "www.turkiye.gov.tr", "www.google.com", "www.microsoft.com", "tr.wikipedia.org" }.Select(h => Go(h, false))));
     Console.WriteLine("-- ikinci ziyaret"); await Go("discord.com", true);
 }
+{   // güncelleme bildirimi: sürüm başına bir, en çok haftada bir
+    var day = new DateTime(2026, 1, 10, 0, 0, 0, DateTimeKind.Utc);
+    Check("ilk yeni sürüm haber verilir", UpdateNotice.Due("2.0", null, null, day) && UpdateNotice.Due("2.0", "1.9", null, day));
+    Check("aynı sürüm bir daha haber verilmez", !UpdateNotice.Due("2.0", "2.0", day.AddDays(-30), day) && !UpdateNotice.Due("2.0", "2.0", null, day));
+    Check("sık çıkan sürümler bir hafta susar", !UpdateNotice.Due("2.1", "2.0", day.AddDays(-6), day) && UpdateNotice.Due("2.1", "2.0", day.AddDays(-7), day));
+    Check("ileri kalmış saat bildirimi kilitlemez", UpdateNotice.Due("2.1", "2.0", day.AddYears(1), day));
+}
+
 if (args.Contains("--canli"))
 {
+    {   // Windows'un yarım saniyelik adımının her yerine denk gelen pingler: hiçbiri sahte kayıp vermemeli
+        var pingTo = System.Net.IPAddress.Parse("1.1.1.1"); var ours = new List<Task<bool>>(); var plain = new List<Task<bool>>();
+        for (int i = 0; i < 40; i++) { (i % 2 == 0 ? ours : plain).Add(i % 2 == 0 ? OurPing() : RawPing()); await Task.Delay(i % 2 == 0 ? 5 : 320); }
+        async Task<bool> OurPing() => (await Icmp.SendAsync(pingTo, 950))?.Status == System.Net.NetworkInformation.IPStatus.Success;
+        async Task<bool> RawPing() { using var q = new System.Net.NetworkInformation.Ping(); return (await q.SendPingAsync(pingTo, 950)).Status == System.Net.NetworkInformation.IPStatus.Success; }
+        int lostMine = (await Task.WhenAll(ours)).Count(x => !x), lostRaw = (await Task.WhenAll(plain)).Count(x => !x);
+        Check($"ping sahte kayıp vermiyor ({lostMine}/20; Windows'un kendi sınırıyla {lostRaw}/20)", lostMine <= 1);
+        var lateBy = System.Diagnostics.Stopwatch.StartNew(); bool noReply = await Icmp.SendAsync(System.Net.IPAddress.Parse("192.0.2.1"), 950) is null or { Status: not System.Net.NetworkInformation.IPStatus.Success };
+        Check("yanıtsız ping kayıp sayılıyor, süresinde bitiyor", noReply && lateBy.ElapsedMilliseconds < 1300);
+    }
     // localtest.me -> 127.0.0.1: sahte sunucu ilk 2 bağlantıyı RST ile keser, vekil 3. yöntemle açmalı
     live = new SiteList([.. live.Items, "localtest.me"]); resets = 2; accepted = 0;
     using (var c = new TcpClient())

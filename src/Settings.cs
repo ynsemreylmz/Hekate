@@ -29,8 +29,9 @@ public sealed class Settings
     public bool PingMeter { get; set; }
     public bool LossMeter { get; set; }
     public int Version { get; set; }
-    /// <summary>Bildirimi gösterilmiş son sürüm; her sürüm için bir kez haber verilir.</summary>
+    /// <summary>Kullanıcının haberdar olduğu son sürüm ve son bildirimin zamanı.</summary>
     public string? NotifiedVersion { get; set; }
+    public DateTime? NotifiedAt { get; set; }
 
     public SiteList ToSiteList() =>
         new([.. AppList.All.Where(a => IsOn(a.Id)).SelectMany(a => a.Hosts), .. Sites], AllBlocked, Excluded);
