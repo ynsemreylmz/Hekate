@@ -18,6 +18,22 @@ Program Windows'un tanıdığı ücretli bir sertifikayla imzalı olmadığı i�
 - Sürücü ya da Windows hizmeti kurmaz. Kapanınca Windows ve Discord ayarlarını eski haline getirir.
 - HTTPS şifresini çözmez, sertifika kurmaz.
 
+## Görünüm
+
+Karanlık ve açık tema, on renk: mor, lacivert, mavi, turkuaz, yeşil, altın, turuncu, kırmızı, pembe, siyah.
+
+![Renkler](taslak/renkler.png)
+
+## Ping ve paket kaybı göstergesi
+
+Ayarlardan ayrı ayrı açılır, başta ikisi de kapalıdır. Görev çubuğunda internet bağlantının pingini ve son bir dakikadaki paket kaybını gösterir. Bunun için saniyede bir Cloudflare, Google ya da Quad9 sunucularından en yakın olanına ping atar. Oyunların kendi sunucularına olan pingi farklı olabilir.
+
+## İnternet sağlayıcısı
+
+Ana ekranda sağlayıcının adı, sağlayıcının ağına (modemden sonraki ilk durağa) ve internete olan gecikme görünür. Yalnızca panel ya da gösterge açıkken ölçülür. Ad, internet adresinin son bölümü çıkarılarak şifreli DNS üzerinden Team Cymru kayıtlarından bulunur; hiçbir yere kaydedilmez.
+
+## Sınırları
+
 VPN değildir, IP adresini gizlemez. Her internet sağlayıcısında çalışacağı garanti değildir.
 
 ## Güncelleme

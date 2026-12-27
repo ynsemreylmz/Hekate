@@ -19,6 +19,10 @@ public sealed class Settings
     /// <summary>"Tüm yasaklı siteler" açıkken dokunulmayacak siteler.</summary>
     public List<string> Excluded { get; set; } = [];
     public bool DarkTheme { get; set; } = true;
+    public string? Color { get; set; }
+    /// <summary>Görev çubuğundaki gösterge: ping ve paket kaybı ayrı ayrı açılır.</summary>
+    public bool PingMeter { get; set; }
+    public bool LossMeter { get; set; }
     public int Version { get; set; }
     /// <summary>Bildirimi gösterilmiş son sürüm; her sürüm için bir kez haber verilir.</summary>
     public string? NotifiedVersion { get; set; }

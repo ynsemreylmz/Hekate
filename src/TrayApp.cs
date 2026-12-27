@@ -36,6 +36,11 @@ sealed class TrayApp : ApplicationContext
     string _updateNote = "";
     bool _updating;
 
+    Meter? _meter;
+    LinkMonitor? _link;            // yalnızca panel ya da gösterge açıkken ölçülür
+    Provider? _provider;
+    LinkStats _stats;
+
     public TrayApp(EventWaitHandle quit, EventWaitHandle show, string? startArg)
     {
         using (new Control()) { }                      // WinForms eşitleme bağlamını kurar
@@ -46,7 +51,7 @@ sealed class TrayApp : ApplicationContext
             Toggle = async () => await ToggleAsync(), OpenDiscord = () => Try(OpenDiscord), EditSites = () => Try(EditSites),
             ToggleDiscord = () => Choose(() => _cfg.Discord = !_cfg.Discord), ToggleRoblox = () => Choose(() => _cfg.Roblox = !_cfg.Roblox),
             ToggleAll = () => Choose(() => _cfg.AllBlocked = !_cfg.AllBlocked),
-            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, ToggleTheme = () => { _cfg.DarkTheme = !_cfg.DarkTheme; Try(_cfg.Save); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo(),
+            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, ToggleTheme = () => { _cfg.DarkTheme = !_cfg.DarkTheme; Try(_cfg.Save); Refresh(); }, TogglePing = () => { _cfg.PingMeter = !_cfg.PingMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, ToggleLoss = () => { _cfg.LossMeter = !_cfg.LossMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, PickColor = c => { _cfg.Color = c; Try(_cfg.Save); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo(),
         };
 
         // Sağ tık: kısa menü. Günlük yalnızca Shift basılıyken görünür.
@@ -66,7 +71,7 @@ sealed class TrayApp : ApplicationContext
         if (Program.Trial is null) FixAutostartPath();
 
         _linkTimer.Tick += (_, _) => { LinkDiscord(); Try(RescueDiscord); };
-        _netTimer.Tick += async (_, _) => { _netTimer.Stop(); await NetworkChangedAsync(); };
+        _netTimer.Tick += async (_, _) => { _netTimer.Stop(); _link?.Reset(); _provider = null; await NetworkChangedAsync(); };
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
         _tray.BalloonTipClicked += (_, _) => { if (_update != null) ShowPanel(); };
@@ -80,6 +85,7 @@ sealed class TrayApp : ApplicationContext
         _quitWait = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => _ui.Post(_ => ExitThread(), null), null, Timeout.Infinite, true);
         _showWait = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => _ui.Post(_ => ShowPanel(), null), null, Timeout.Infinite, false);
         Try(Guard.Start);
+        Try(ShowMeter);
         _ui.Post(async _ => await ToggleAsync(), null);
     }
 
@@ -87,6 +93,7 @@ sealed class TrayApp : ApplicationContext
     {
         if (_closing) return;
         Refresh(); _panel.Popup();
+        _ = MeasureAsync();
 #if DEBUG
         if (Program.Trial is { } dir)
         {
@@ -220,8 +227,8 @@ sealed class TrayApp : ApplicationContext
     void EditSites()
     {
         using var f = _cfg.AllBlocked
-            ? new SitesForm("Hariç tutulan siteler", "Bu sitelere hiç dokunulmaz", _cfg.Excluded, _cfg.DarkTheme)
-            : new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", _cfg.Sites, _cfg.DarkTheme);
+            ? new SitesForm("Hariç tutulan siteler", "Bu sitelere hiç dokunulmaz", _cfg.Excluded, Theme.Of(_cfg.DarkTheme, _cfg.Color))
+            : new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", _cfg.Sites, Theme.Of(_cfg.DarkTheme, _cfg.Color));
         if (f.ShowDialog() != DialogResult.OK) return;
         Choose(() => { if (_cfg.AllBlocked) _cfg.Excluded = f.Result; else _cfg.Sites = f.Result; });
     }
@@ -294,7 +301,52 @@ sealed class TrayApp : ApplicationContext
     }
 
     void Refresh() => _panel.Bind(new(_state, _noInternet, DiscordApp.Installed, AutostartOn(), _cfg.Discord, _cfg.Roblox, _cfg.AllBlocked,
-        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme));
+        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme, _cfg.PingMeter, _cfg.LossMeter, _provider?.Name, _provider?.Ms, _stats.Ping, Palette.Of(_cfg.Color).Id));
+
+    /// <summary>Göstergeyi ayarlara uydurur.</summary>
+    void ShowMeter()
+    {
+        if (_closing || !_cfg.PingMeter && !_cfg.LossMeter) { _meter?.Dispose(); _meter = null; return; }
+        if (_meter != null) { _meter.Choose(_cfg.PingMeter, _cfg.LossMeter); return; }
+        _meter = new Meter(() => { if ((DateTime.UtcNow - _panel.HiddenAt).TotalMilliseconds > 300) ShowPanel(); }, _cfg.PingMeter, _cfg.LossMeter);
+        _ = MeasureAsync();
+    }
+
+    /// <summary>Panel ya da gösterge göründüğü sürece saniyede bir ölçer; ikisi de kapanınca durur.</summary>
+    async Task MeasureAsync()
+    {
+        if (_link != null) return;
+        var link = _link = new(); _stats = default;
+        Task look = Task.CompletedTask;                    // sağlayıcı sorgusu uzarsa ping beklemesin
+        try
+        {
+            for (int i = 0; !_closing && (_meter != null || _panel.Visible); i++)
+            {
+                var next = Task.Delay(1000);
+                var provider = _provider ??= new(_dns);
+                var stats = await Task.Run(link.StepAsync);
+                if (_closing) return;
+                _stats = stats; Show(provider);
+                if (i % 4 == 0 && look.IsCompleted) look = LookAsync(provider);
+                await next;
+            }
+        }
+        catch (Exception e) { Log("Bağlantı ölçülemedi: " + e.GetBaseException().Message); }
+        finally { _link = null; }
+
+        async Task LookAsync(Provider p)
+        {
+            try { await Task.Run(() => p.RefreshAsync(CancellationToken.None)); } catch (Exception e) { Debug.WriteLine(e); }
+            if (!_closing) Show(p);
+        }
+
+        void Show(Provider p)
+        {
+            if (p != _provider) return;                    // bu arada ağ değişmiş
+            _meter?.Bind(_stats, p.Name, p.Ms);
+            if (_panel.Visible) Refresh();
+        }
+    }
 
     // ---- güncelleme ----
     async Task CheckUpdateAsync(bool manual)
@@ -362,6 +414,7 @@ sealed class TrayApp : ApplicationContext
         SystemEvents.SessionEnding -= OnSessionEnding;
         _quitWait.Unregister(null); _showWait.Unregister(null);
         _panel.Hide();
+        ShowMeter();
         _netTimer.Dispose(); _linkTimer.Dispose(); _updateTimer.Dispose();
         try { await TurnOffAsync(); } catch (Exception e) { Debug.WriteLine(e); }
         Guard.Finish();

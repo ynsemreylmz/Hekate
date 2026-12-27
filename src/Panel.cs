@@ -5,28 +5,33 @@ namespace Hekate;
 
 /// <summary>Tepsi simgesinden açılan panelin gösterdiği bilgi.</summary>
 sealed record PanelView(AppState State, bool NoInternet, bool CanOpenDiscord, bool Autostart, bool Discord, bool Roblox, bool All,
-    string? Update = null, string VersionLine = "", bool Dark = true);
+    string? Update = null, string VersionLine = "", bool Dark = true, bool Ping = false, bool Loss = false,
+    string? Provider = null, int? ProviderMs = null, int? InternetMs = null, string Color = "mor");
 
 /// <summary>İki sayfa: ana ekranda yalnızca ay (aç/kapat), ikincisinde site seçimi ve ayarlar.</summary>
 sealed class FlyoutPanel : Form
 {
-    const int W = 320, H = 468, Pad = 14, RowH = 54;
+    const int W = 320, H = 500, Pad = 14, RowH = 54;
     const float MoonR = 74;
-    static readonly PointF Moon = new(W / 2f, 172);
+    static readonly PointF Moon = new(W / 2f, 176);
     sealed record Hit(string Id, RectangleF Rect, Action Run);
 
-    public required Action Toggle, OpenDiscord, ToggleDiscord, ToggleRoblox, ToggleAll, EditSites, ToggleAutostart, ToggleTheme, Quit, InstallUpdate, CheckUpdate;
+    public required Action Toggle, OpenDiscord, ToggleDiscord, ToggleRoblox, ToggleAll, EditSites, ToggleAutostart, ToggleTheme, TogglePing, ToggleLoss, Quit, InstallUpdate, CheckUpdate;
+    public required Action<string> PickColor;
     public Image? DiscordLogo, RobloxLogo;
     public DateTime HiddenAt { get; private set; }
 
     PanelView _v = new(AppState.Off, false, false, false, false, false, false);
-    Theme _t = Theme.Night;
+    Theme _t = Theme.Of(true, null), _from = Theme.Of(true, null), _to = Theme.Of(true, null);
+    float _fade = 1;     // renk ve tema geçişi
     readonly List<Hit> _hits = [];
     readonly System.Windows.Forms.Timer _anim = new() { Interval = 15 };
     readonly Dictionary<string, float> _knob = [];
     static readonly (float X, float Y, float R, float Phase)[] Stars = MakeStars();
     string? _hover, _focus;
     bool _settings;      // seçim sayfası açık mı
+    int _tab;            // seçim sayfasının açık sekmesi
+    float _tabAt;        // sekme geçişinin o anki yeri
     bool _live;          // çizilen sayfa tıklanabilir mi
     float _k = 1, _spin, _time;
 
@@ -42,13 +47,13 @@ sealed class FlyoutPanel : Form
 
     public void Bind(PanelView v)
     {
-        bool repaint = v.Dark != _v.Dark && Visible;
         _v = v;
-        if (repaint) Theme.Of(v.Dark).ApplyTo(this, roundPopup: true);
+        var to = Theme.Of(v.Dark, v.Color);
+        if (to != _to) { (_from, _to, _fade) = (_t, to, Visible ? 0 : 1); if (Visible) to.ApplyTo(this, roundPopup: true); }
         if (Visible) { _anim.Start(); Invalidate(); } else SnapKnobs();
     }
 
-    (string Id, bool On)[] Switches => [("main", _v.State == AppState.On), ("page", _settings), ("discord", _v.Discord), ("roblox", _v.Roblox), ("all", _v.All), ("auto", _v.Autostart), ("dark", _v.Dark)];
+    (string Id, bool On)[] Switches => [("main", _v.State == AppState.On), ("page", _settings), ("discord", _v.Discord), ("roblox", _v.Roblox), ("all", _v.All), ("auto", _v.Autostart), ("dark", _v.Dark), ("ping", _v.Ping), ("loss", _v.Loss)];
     void SnapKnobs() { foreach (var (id, on) in Switches) _knob[id] = on ? 1 : 0; }
 
     void Fit()
@@ -62,10 +67,10 @@ sealed class FlyoutPanel : Form
 
     public void Popup()
     {
-        _hover = _focus = null; _settings = false;
+        _hover = _focus = null; _settings = false; _tabAt = _tab = 0;
         Location = Screen.FromPoint(Cursor.Position).WorkingArea.Location; // doğru ekranın ölçeği alınsın
         _ = Handle; Fit(); SnapKnobs();
-        Theme.Of(_v.Dark).ApplyTo(this, roundPopup: true);
+        _to.ApplyTo(this, roundPopup: true);
         Show(); Fit(); Activate(); _anim.Start();
     }
 
@@ -74,6 +79,8 @@ sealed class FlyoutPanel : Form
     protected override void OnFormClosing(FormClosingEventArgs e) { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Dismiss(); } base.OnFormClosing(e); }
 
     void Go(bool settings) { _settings = settings; _hover = _focus = null; _anim.Start(); Invalidate(); }
+
+    void GoTab(int i) { _tab = Math.Clamp(i, 0, Tabs.Length - 1); _hover = null; _anim.Start(); Invalidate(); }
 
     void Step()
     {
@@ -84,6 +91,8 @@ sealed class FlyoutPanel : Form
             float to = on ? 1 : 0, d = to - _knob[id];
             if (Math.Abs(d) < .004f) _knob[id] = to; else { _knob[id] += d * (id == "main" ? .12f : .24f); busy = true; }
         }
+        if (Math.Abs(_tab - _tabAt) < .004f) _tabAt = _tab; else { _tabAt += (_tab - _tabAt) * .24f; busy = true; }
+        if (_fade < 1) { _fade = Math.Min(1, _fade + .07f); busy = true; }
         _spin = (_spin + 5) % 360; _time += .03f;
         if (!busy) _anim.Stop();
         Invalidate();
@@ -95,7 +104,7 @@ sealed class FlyoutPanel : Form
     public void Render(Graphics g)
     {
         _hits.Clear();
-        _t = Theme.Blend(_knob["dark"]);
+        _t = Theme.Blend(_from, _to, _fade);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -137,11 +146,16 @@ sealed class FlyoutPanel : Form
         Write(g, title, 25, true, _t.Text, new(0, 286, W, 34), center: true);
         Write(g, sub, 13, false, _t.Soft, new(0, 320, W, 22), center: true);
 
+        // sağlayıcı ve gecikmeler; ölçülemeyen yazılmaz
+        if (_v.Provider is { } isp) Write(g, isp, 13.5f, true, _t.Text, new(0, 352, W, 20), center: true);
+        var ms = string.Join("  ·  ", new[] { _v.ProviderMs is { } a ? $"Sağlayıcı {a} ms" : null, _v.InternetMs is { } n ? $"İnternet {n} ms" : null }.Where(x => x != null));
+        if (ms.Length > 0) Write(g, ms, 12, false, _t.Soft, new(0, 371, W, 18), center: true);
+
         if (_v.Update is { } text)
         {   // güncelleme düğmesi, alt düğmenin hemen üstünde
             using var f = new Font("Segoe UI Semibold", 12, GraphicsUnit.Pixel);
             float w = g.MeasureString(text, f).Width + 26;
-            var u = new RectangleF((W - w) / 2, 354, w, 26);
+            var u = new RectangleF((W - w) / 2, 398, w, 26);
             Area(g, "update", u, InstallUpdate, 12.9f, Color.FromArgb(48, IconArt.Gold));
             Write(g, text, 12, true, _t.Gold, u, center: true);
         }
@@ -171,17 +185,17 @@ sealed class FlyoutPanel : Form
             using var pb = new PathGradientBrush(gp)
             {
                 CenterPoint = Moon,
-                InterpolationColors = new ColorBlend { Positions = [0, .38f, .7f, 1], Colors = [Color.FromArgb(0, IconArt.Gold), Color.FromArgb((int)(130 * glow), IconArt.Gold), Color.FromArgb((int)(42 * glow), 180, 140, 240), Color.FromArgb(0, 120, 90, 220)] },
+                InterpolationColors = new ColorBlend { Positions = [0, .38f, .7f, 1], Colors = [Color.FromArgb(0, IconArt.Gold), Color.FromArgb((int)(130 * glow), IconArt.Gold), Color.FromArgb((int)(42 * glow), _t.Moon.Glow), Color.FromArgb(0, _t.Moon.Glow)] },
             };
             // InterpolationColors dıştan içe ilerler
             var ic = pb.InterpolationColors; Array.Reverse(ic.Colors); pb.InterpolationColors = new ColorBlend { Colors = ic.Colors, Positions = [0, .3f, .4f, 1] };
             g.FillPath(pb, gp);
         }
-        using (var dark = new LinearGradientBrush(disc, Color.FromArgb(58, 44, 112), Color.FromArgb(34, 25, 74), 60f)) g.FillEllipse(dark, RectangleF.Inflate(disc, -v, -v));   // dolunayın kenarından taşmasın
+        using (var dark = new LinearGradientBrush(disc, _t.Moon.DarkA, _t.Moon.DarkB, 60f)) g.FillEllipse(dark, RectangleF.Inflate(disc, -v, -v));   // dolunayın kenarından taşmasın
 
         // evre: kapalıyken ince hilal, açılınca dolunay
         using (var lit = Phase(Moon, MoonR, MoonR * (.3f + 1.7f * v)))
-        using (var lb = new LinearGradientBrush(RectangleF.Inflate(disc, 1, 1), Mix(Color.FromArgb(196, 186, 226), Color.FromArgb(255, 250, 234), v), Mix(Color.FromArgb(150, 138, 196), Color.FromArgb(250, 208, 122), v), 60f))
+        using (var lb = new LinearGradientBrush(RectangleF.Inflate(disc, 1, 1), Mix(_t.Moon.LitA, Color.FromArgb(255, 250, 234), v), Mix(_t.Moon.LitB, Color.FromArgb(250, 208, 122), v), 60f))
         {
             g.FillPath(lb, lit);
             var s = g.Save(); g.SetClip(lit);
@@ -193,7 +207,7 @@ sealed class FlyoutPanel : Form
 
         var ks = g.Save();
         g.TranslateTransform(Moon.X, Moon.Y); g.ScaleTransform(1.85f, 1.85f); g.TranslateTransform(-32, -32.5f);
-        IconArt.DrawKey(g, Mix(Color.FromArgb(214, 206, 240), Color.FromArgb(52, 34, 112), v), Mix(Color.FromArgb(134, 120, 184), Color.FromArgb(240, 138, 30), v));
+        IconArt.DrawKey(g, Mix(_t.Moon.KeyOff, _t.Moon.KeyOn, v), Mix(_t.Moon.FlameOff, Color.FromArgb(240, 138, 30), v));
         g.Restore(ks);
 
         var ring = RectangleF.Inflate(disc, 9, 9);
@@ -221,6 +235,9 @@ sealed class FlyoutPanel : Form
         return p;
     }
 
+    static readonly string[] Tabs = ["Siteler", "Gösterge", "Genel"];
+    const float RowTop = 104;
+
     void Choices(Graphics g)
     {
         var back = new RectangleF(Pad - 4, 12, 34, 32);
@@ -228,12 +245,32 @@ sealed class FlyoutPanel : Form
         Chevron(g, back.X + 17, back.Y + 16, right: false, _hover == "back" ? _t.Text : _t.Soft);
         Write(g, "Siteler ve ayarlar", 16, true, _t.Text, new(Pad + 36, 12, 220, 32));
 
-        Write(g, "AÇILACAK SİTELER", 10.5f, true, _t.Soft, new(Pad + 6, 54, 240, 20), spacing: 1.2f);
-        var pick = new RectangleF(Pad, 78, W - 2 * Pad, 4 * RowH);
-        Card(g, pick);
-        Service("discord", 0, "Discord", null, ToggleDiscord, rc => Tile(g, rc, DiscordLogo, Color.FromArgb(88, 101, 242), "D"));
-        Service("roblox", 1, "Roblox", null, ToggleRoblox, rc => Tile(g, rc, RobloxLogo, Color.FromArgb(84, 88, 104), "R"));
-        Service("all", 2, "Tüm yasaklı siteler", "Engeli kendisi bulur", ToggleAll, rc => Globe(g, rc));
+        var strip = new RectangleF(Pad, 54, W - 2 * Pad, 38);
+        float tw = (strip.Width - 6) / Tabs.Length;
+        Card(g, strip);
+        using (var path = IconArt.Rounded(new(strip.X + 3 + tw * _tabAt, strip.Y + 3, tw, strip.Height - 6), 11))
+        using (var b = new SolidBrush(_t.Accent)) g.FillPath(b, path);
+        for (int i = 0; i < Tabs.Length; i++)
+        {
+            int n = i; var cell = new RectangleF(strip.X + 3 + tw * i, strip.Y + 3, tw, strip.Height - 6);
+            Area(g, "tab" + i, cell, () => GoTab(n), 11, null, paintHover: false);
+            float on = Math.Max(0, 1 - Math.Abs(_tabAt - i));
+            Write(g, Tabs[i], 13, true, Mix(_hover == "tab" + i ? _t.Text : _t.Soft, _t.OnAccent, on), cell, center: true);
+        }
+
+        bool live = _live;
+        Action<Graphics>[] pages = [SiteTab, MeterTab, GeneralTab];
+        for (int i = 0; i < pages.Length; i++)
+            if (Math.Abs(i - _tabAt) < 1) Page(g, (i - _tabAt) * W, live && i == _tab, pages[i]);
+        _live = live;
+    }
+
+    void SiteTab(Graphics g)
+    {
+        var pick = Rows(g, 4);
+        Row(g, pick, 0, "discord", "Discord", null, ToggleDiscord, rc => Tile(g, rc, DiscordLogo, Color.FromArgb(88, 101, 242), "D"));
+        Row(g, pick, 1, "roblox", "Roblox", null, ToggleRoblox, rc => Tile(g, rc, RobloxLogo, Color.FromArgb(84, 88, 104), "R"));
+        Row(g, pick, 2, "all", "Tüm yasaklı siteler", "Engeli kendisi bulur", ToggleAll, rc => Globe(g, rc));
         if (_v is { CanOpenDiscord: true, Discord: true, State: AppState.On })
         {
             var btn = new RectangleF(pick.Right - 108, pick.Y + 13, 44, 28);
@@ -245,7 +282,7 @@ sealed class FlyoutPanel : Form
         }
         var own = new RectangleF(pick.X, pick.Y + 3 * RowH, pick.Width, RowH);
         Area(g, "sites", own, EditSites, 14, null);
-        Separator(g, own);
+        Separator(g, own, 60);
         using (var p = new Pen(_t.Gold, 2) { StartCap = LineCap.Round, EndCap = LineCap.Round })
         {   // artı / eksi
             float cx = own.X + 31, cy = own.Y + RowH / 2f;
@@ -254,42 +291,59 @@ sealed class FlyoutPanel : Form
         }
         Write(g, _v.All ? "Hariç tutulan siteler" : "Kendi sitelerim", 14, true, _t.Text, new(own.X + 60, own.Y, 180, RowH));
         Chevron(g, own.Right - 24, own.Y + RowH / 2f, right: true, _t.Soft);
+    }
 
-        float y = pick.Bottom + 12;
-        Write(g, "GENEL", 10.5f, true, _t.Soft, new(Pad + 6, y, 240, 20), spacing: 1.2f);
-        const float genH = 46;
-        var gen = new RectangleF(Pad, y + 24, W - 2 * Pad, 2 * genH);
-        Card(g, gen);
-        Option("auto", 0, "Windows ile başlat", ToggleAutostart);
-        Option("dark", 1, "Karanlık tema", ToggleTheme);
+    void MeterTab(Graphics g)
+    {
+        var c = Rows(g, 2);
+        Row(g, c, 0, "ping", "Ping", "Bağlantının gecikmesi", TogglePing);
+        Row(g, c, 1, "loss", "Paket kaybı", "Son bir dakikada kaybolanlar", ToggleLoss);
+        Write(g, "Açtıkların görev çubuğunda, saatin solunda durur.", 12, false, _t.Soft, new(Pad, c.Bottom + 12, W - 2 * Pad, 20), center: true);
+    }
 
-        var ver = new RectangleF(Pad, gen.Bottom + 8, W - 2 * Pad, 28);
+    void GeneralTab(Graphics g)
+    {
+        const float colorH = 76, cell = 30;
+        const int perLine = 5;
+        var c = Rows(g, 2, colorH);
+        Row(g, c, 0, "auto", "Windows ile başlat", null, ToggleAutostart);
+        Row(g, c, 1, "dark", "Karanlık tema", null, ToggleTheme);
+        var row = new RectangleF(c.X, c.Y + 2 * RowH, c.Width, colorH);
+        Separator(g, row, 18);
+        var picked = Palette.Of(_v.Color);
+        Write(g, "Renk", 14, true, _t.Text, new(row.X + 18, row.Y + 19, 90, 22));
+        Write(g, picked.Name, 12, false, _t.Soft, new(row.X + 18, row.Y + 38, 90, 18));
+        for (int i = 0; i < Palette.All.Length; i++)
+        {
+            var q = Palette.All[i]; var a = new RectangleF(row.Right - 12 - (perLine - i % perLine) * cell, row.Y + 8 + i / perLine * cell, cell, cell);
+            float cx = a.X + cell / 2, cy = a.Y + 15, d = _hover == "color" + i ? 10.5f : 9.5f;
+            Area(g, "color" + i, a, () => PickColor(q.Id), 9, null, paintHover: false);
+            using (var b = new SolidBrush(q.Swatch)) g.FillEllipse(b, cx - d, cy - d, 2 * d, 2 * d);
+            if (q == picked) { using var ring = new Pen(_t.Text, 2); g.DrawEllipse(ring, cx - 12.5f, cy - 12.5f, 25, 25); }
+            else if (q.Id == "siyah") { using var edge = new Pen(_t.Soft, 1); g.DrawEllipse(edge, cx - d, cy - d, 2 * d, 2 * d); }
+        }
+        var ver = new RectangleF(Pad, c.Bottom + 10, W - 2 * Pad, 28);
         if (_v.VersionLine.Contains('·')) Area(g, "version", ver, CheckUpdate, 9, null);
         Write(g, _v.VersionLine, 12, false, _hover == "version" ? _t.Text : _t.Soft, ver, center: true);
+    }
 
-        void Option(string id, int i, string name, Action run)
-        {
-            var row = new RectangleF(gen.X, gen.Y + i * genH, gen.Width, genH);
-            Area(g, id, row, run, 14, null);
-            if (i > 0) { using var p = new Pen(_t.Line); g.DrawLine(p, row.X + 18, row.Y, row.Right - 16, row.Y); }
-            Write(g, name, 14, true, _t.Text, new(row.X + 14, row.Y, 200, genH));
-            Switch(g, row.Right - 54, row.Y + 12, 38, 22, _knob[id]);
-        }
+    RectangleF Rows(Graphics g, int n, float extra = 0) { var r = new RectangleF(Pad, RowTop, W - 2 * Pad, n * RowH + extra); Card(g, r); return r; }
 
-        void Service(string id, int i, string name, string? note, Action run, Action<RectangleF> logo)
+    /// <summary>Anahtarlı satır; simge yoksa yazı sola yaslanır.</summary>
+    void Row(Graphics g, RectangleF card, int i, string id, string name, string? note, Action run, Action<RectangleF>? logo = null)
+    {
+        var row = new RectangleF(card.X, card.Y + i * RowH, card.Width, RowH);
+        float x = logo is null ? 18 : 60, w = row.Width - x - 62;
+        Area(g, id, row, run, 14, null);
+        if (i > 0) Separator(g, row, x);
+        logo?.Invoke(new(row.X + 14, row.Y + 10, 34, 34));
+        if (note is null) Write(g, name, 14, true, _t.Text, new(row.X + x, row.Y, w, RowH));
+        else
         {
-            var row = new RectangleF(pick.X, pick.Y + i * RowH, pick.Width, RowH);
-            Area(g, id, row, run, 14, null);
-            if (i > 0) Separator(g, row);
-            logo(new(row.X + 14, row.Y + 10, 34, 34));
-            if (note is null) Write(g, name, 14, true, _t.Text, new(row.X + 60, row.Y, 170, RowH));
-            else
-            {
-                Write(g, name, 14, true, _t.Text, new(row.X + 60, row.Y + 8, 175, 22));
-                Write(g, note, 12, false, _t.Soft, new(row.X + 60, row.Y + 27, 175, 18));
-            }
-            Switch(g, row.Right - 54, row.Y + 16, 38, 22, _knob[id]);
+            Write(g, name, 14, true, _t.Text, new(row.X + x, row.Y + 8, w, 22));
+            Write(g, note, 12, false, _t.Soft, new(row.X + x, row.Y + 27, w, 18));
         }
+        Switch(g, row.Right - 54, row.Y + 16, 38, 22, _knob[id]);
     }
 
     // ---- parçalar ----
@@ -299,7 +353,7 @@ sealed class FlyoutPanel : Form
         while (l.Count < 46)
         {
             float x = r.Next(6, W - 6), y = r.Next(6, H - 80);
-            if (y > 284 && y < 384 || y < 40 && (x < 120 || x > W - 52)) continue;   // yazıların arkası boş kalsın
+            if (y > 284 || y < 40 && (x < 120 || x > W - 52)) continue;   // yazıların arkası boş kalsın
             if (MathF.Sqrt((x - Moon.X) * (x - Moon.X) + (y - Moon.Y) * (y - Moon.Y)) < MoonR + 16) continue;
             l.Add((x, y, .5f + (float)r.NextDouble() * .9f, (float)r.NextDouble() * 6.28f));
         }
@@ -320,7 +374,7 @@ sealed class FlyoutPanel : Form
     {
         using var path = IconArt.Rounded(r, 14); using var b = new SolidBrush(_t.Card); g.FillPath(b, path);
     }
-    void Separator(Graphics g, RectangleF row) { using var p = new Pen(_t.Line); g.DrawLine(p, row.X + 60, row.Y, row.Right - 16, row.Y); }
+    void Separator(Graphics g, RectangleF row, float x) { using var p = new Pen(_t.Line); g.DrawLine(p, row.X + x, row.Y, row.Right - 16, row.Y); }
 
     static void Chevron(Graphics g, float x, float y, bool right, Color c)
     {
@@ -400,6 +454,7 @@ sealed class FlyoutPanel : Form
             case Keys.Escape: if (_settings) Go(false); else Dismiss(); return true;
             case Keys.Tab or Keys.Down: _focus = order[(i + 1) % order.Length]; Invalidate(); return true;
             case Keys.Tab | Keys.Shift or Keys.Up: _focus = order[(Math.Max(i, 0) + order.Length - 1) % order.Length]; Invalidate(); return true;
+            case Keys.Left or Keys.Right when _settings: GoTab(_tab + (k == Keys.Right ? 1 : -1)); return true;
             case Keys.Enter or Keys.Space: _hits.FirstOrDefault(h => h.Id == _focus)?.Run(); return true;
         }
         return base.ProcessCmdKey(ref m, k);
@@ -410,11 +465,11 @@ sealed class FlyoutPanel : Form
     /// <summary>Pencereye gerçek fare mesajı yollar (yalnızca deneme).</summary>
     public string TryClick(float x, float y) { SendMessageW(Handle, 0x202, 0, (int)(y * _k) << 16 | (int)(x * _k)); return Redraw(); }
     public string TryKey(Keys k) { var m = new Message(); ProcessCmdKey(ref m, k); return Redraw(); }
-    string Redraw() { SnapKnobs(); using var b = new Bitmap(W, H); using var g = Graphics.FromImage(b); Render(g); return $"{(_settings ? "ayarlar" : "ana")}:{string.Join(',', _hits.Select(h => h.Id))} odak={_focus}"; }
+    string Redraw() { SnapKnobs(); _tabAt = _tab; using var b = new Bitmap(W, H); using var g = Graphics.FromImage(b); Render(g); return $"{(_settings ? "ayarlar" + _tab : "ana")}:{string.Join(',', _hits.Select(h => h.Id))} odak={_focus}"; }
 
-    public Bitmap Preview(PanelView v, bool settings)
+    public Bitmap Preview(PanelView v, int page)
     {
-        _v = v; _settings = settings; SnapKnobs(); _spin = 300; _time = 1;
+        _v = v; _to = Theme.Of(v.Dark, v.Color); _fade = 1; _settings = page > 0; _tabAt = _tab = Math.Max(0, page - 1); SnapKnobs(); _spin = 300; _time = 1;
         var bmp = new Bitmap(W * 2, H * 2);
         using var g = Graphics.FromImage(bmp); g.ScaleTransform(2, 2); Render(g);
         return bmp;

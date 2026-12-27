@@ -73,6 +73,29 @@ if (args.Contains("--sahte"))
     Check("kontrol: siteye ulaşan sahte bağlantıyı bozar", lines.All(l => l.EndsWith("64:0")));
 }
 
+{   // ping ve paket kaybı ölçümü
+    IPAddress near = IPAddress.Parse("8.8.8.8"), far = IPAddress.Parse("1.1.1.1");
+    var down = new HashSet<IPAddress>(); bool all = false; int extra = 0;
+    var lm = new LinkMonitor(ip => Task.FromResult<int?>(all || down.Contains(ip) ? null : (ip.Equals(near) ? 28 : ip.Equals(far) ? 60 : 90) + extra));
+    async Task<LinkStats> Steps(int n) { LinkStats s = default; for (int i = 0; i < n; i++) s = await lm.StepAsync(); return s; }
+    Check("en yakın sunucunun pingi", await Steps(10) == new LinkStats(28, 0));
+    all = true; await Steps(1); all = false; Check("tek kayıp yüzdeye yansır", await Steps(9) == new LinkStats(28, 5));
+    Check("kayıp bir dakika sonra unutulur", await Steps(60) == new LinkStats(28, 0));
+    extra = 100; Check("ping artışı 5 ölçümde görünür", (await Steps(5)).Ping == 128); extra = 0;
+    all = true; Check("bağlantı kopunca ping boş, kayıp yüzde 100", await Steps(60) == new LinkStats(null, 100));
+    all = false; lm.Reset(); Check("ağ değişince ölçüm sıfırlanır", await Steps(1) == new LinkStats(28, 0));
+    down.Add(near); Check("yalnızca sunucu susarsa başkasına geçilir", await Steps(6) == new LinkStats(60, 0));
+    all = true; lm.Reset(); Check("ping hiç yanıtlanmıyorsa kayıp denmez", await Steps(5) == default);
+}
+
+{   // internet sağlayıcısı
+    Check("sağlayıcı adı kayıttan okunur", Provider.Clean("43260 | TR | ripencc | 2007-07-04 | AS43260 - DGN TEKNOLOJI A.S., TR") == "DGN TEKNOLOJI" && Provider.Clean("47524 | TR | ripencc | 2008-07-02 | AS-TURKSAT - AS-TURKSAT, TR") == "AS-TURKSAT" && Provider.Clean("bozuk") is null && Provider.Clean(null) is null);
+    Check("evdeki duraklar sağlayıcı sayılmaz", !Provider.Outside(IPAddress.Parse("192.168.1.1"), 1) && !Provider.Outside(IPAddress.Parse("10.0.0.1"), 1) && !Provider.Outside(IPAddress.Parse("192.168.0.1"), 2) && Provider.Outside(IPAddress.Parse("10.5.0.1"), 2) && Provider.Outside(IPAddress.Parse("100.64.0.1"), 1) && Provider.Outside(IPAddress.Parse("8.8.8.8"), 2));
+    byte[] q = SecureDns.BuildQuery("a.b", 16), ans = [.. q, 0xC0, 12, 0, 16, 0, 1, 0, 0, 0, 60, 0, 6, 2, 104, 105, 2, 33, 33]; ans[7] = 1;
+    Check("TXT yanıtı okunur", SecureDns.ParseText(ans) is ["hi!!"]);
+    bool threw = false; try { SecureDns.ParseText(ans[..^3]); } catch (FormatException) { threw = true; } Check("kesik TXT yanıtı reddedilir", threw);
+}
+
 {   // güncelleme künyesi
     using var k1 = ECDsa.Create(ECCurve.NamedCurves.nistP256); using var k2 = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     var pub = Convert.ToBase64String(k1.ExportSubjectPublicKeyInfo()); var um = new UpdateManifest(new(1, 9, 0), 1000, new string('A', 64)); var js = um.Sign(k1);
