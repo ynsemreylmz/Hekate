@@ -5,6 +5,15 @@ namespace Hekate;
 sealed record Theme(bool Dark, Color SkyTop, Color SkyBottom, Color Back, Color Card, Color Hover, Color Line, Color Text, Color Soft,
     Color Accent, Color OnAccent, Color Track, Color Gold, MoonColors Moon)
 {
+    /// <summary>"Liquid Glass" seçili: düğmeler cam, kartlar hafif saydam.</summary>
+    public bool Glass { get; init; }
+
+    static Theme Clear(Theme t) => t.Dark
+        ? t with { Glass = true, SkyTop = Color.FromArgb(10, 14, 32), SkyBottom = Color.FromArgb(24, 24, 58), Back = Color.FromArgb(18, 20, 44), Card = Color.FromArgb(44, 48, 82), Hover = Color.FromArgb(60, 66, 106), Line = Color.FromArgb(92, 98, 140),
+            Text = Color.White, Soft = Color.FromArgb(214, 219, 238), Accent = Color.FromArgb(50, 140, 255), OnAccent = Color.FromArgb(6, 14, 40), Track = Color.FromArgb(104, 110, 148) }
+        : t with { Glass = true, SkyTop = Color.FromArgb(246, 250, 255), SkyBottom = Color.FromArgb(226, 232, 252), Back = Color.FromArgb(240, 244, 254), Card = Color.White, Hover = Color.FromArgb(232, 240, 255), Line = Color.FromArgb(204, 212, 232),
+            Text = Color.FromArgb(14, 20, 44), Soft = Color.FromArgb(66, 74, 104), Accent = Color.FromArgb(0, 98, 206), OnAccent = Color.White, Track = Color.FromArgb(168, 178, 206) };
+
     /// <summary>Karanlık tema: gece göğü. Açık tema: tan vakti. Buradaki tonlar mor paletindir, diğerleri bunlardan türer.</summary>
     static readonly Theme Night = new(true, Color.FromArgb(16, 11, 36), Color.FromArgb(50, 34, 104), Color.FromArgb(24, 17, 50),
         Color.FromArgb(63, 50, 118), Color.FromArgb(78, 63, 142), Color.FromArgb(84, 70, 146), Color.FromArgb(246, 244, 253), Color.FromArgb(182, 174, 214),
@@ -25,6 +34,7 @@ sealed record Theme(bool Dark, Color SkyTop, Color SkyBottom, Color Back, Color 
         if (p.Id == "siyah") t = dark ? t with { Accent = Color.FromArgb(222, 156, 44), OnAccent = Color.FromArgb(24, 18, 6) } : t with { Accent = Color.FromArgb(48, 48, 54) };   // gri düğme kapalı sanılmasın
         if (p.Id == "lacivert" && !dark) t = t with { Accent = Color.FromArgb(44, 66, 156) };   // maviden ayrılsın
         if (p.Id == "altin" && dark) t = t with { Accent = Color.FromArgb(226, 178, 58) };   // hardal değil, altın
+        if (p.Id == "cam") t = Clear(t);
         return Made[(dark, p.Id)] = t;
     }
 
@@ -35,7 +45,7 @@ sealed record Theme(bool Dark, Color SkyTop, Color SkyBottom, Color Back, Color 
         Color M(Func<Theme, Color> c) => Mix(c(a), c(b), v);
         return new(b.Dark, M(t => t.SkyTop), M(t => t.SkyBottom), M(t => t.Back), M(t => t.Card), M(t => t.Hover), M(t => t.Line), M(t => t.Text), M(t => t.Soft),
             M(t => t.Accent), M(t => t.OnAccent), M(t => t.Track), M(t => t.Gold), new(M(t => t.Moon.DarkA), M(t => t.Moon.DarkB), M(t => t.Moon.LitA), M(t => t.Moon.LitB),
-            M(t => t.Moon.KeyOn), M(t => t.Moon.KeyOff), M(t => t.Moon.FlameOff), M(t => t.Moon.Glow)));
+            M(t => t.Moon.KeyOn), M(t => t.Moon.KeyOff), M(t => t.Moon.FlameOff), M(t => t.Moon.Glow))) { Glass = b.Glass };
     }
 
     public static Color Mix(Color a, Color b, float v) => Color.FromArgb((int)(a.R + (b.R - a.R) * v), (int)(a.G + (b.G - a.G) * v), (int)(a.B + (b.B - a.B) * v));

@@ -21,21 +21,6 @@ static class DiscordApp
         catch (Exception e) when (e is IOException or ArgumentException or Win32Exception or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>Kurulu Roblox'un kendi simgesi; yoksa null.</summary>
-    public static Image? RobloxLogo()
-    {
-        try
-        {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roblox", "Versions");
-            if (!Directory.Exists(dir)) return null;
-            var exe = Directory.EnumerateDirectories(dir).Select(d => Path.Combine(d, "RobloxPlayerBeta.exe")).Where(File.Exists)
-                .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-            using var i = exe is null ? null : Icon.ExtractIcon(exe, 0, 128);
-            return i?.ToBitmap();
-        }
-        catch (Exception e) when (e is IOException or ArgumentException or Win32Exception or UnauthorizedAccessException) { return null; }
-    }
-
     static bool Running(string name)
     {
         var p = Process.GetProcessesByName(name);

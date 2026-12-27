@@ -18,7 +18,8 @@ sealed class TrayApp : ApplicationContext
     readonly NotifyIcon _tray = new();
     readonly FlyoutPanel _panel;
     readonly ToolStripMenuItem _toggle = new(), _log2 = new("Günlük");
-    readonly System.Windows.Forms.Timer _linkTimer = new() { Interval = 3000 };
+    readonly System.Windows.Forms.Timer _linkTimer = new() { Interval = 3000 }, _robloxTimer = new() { Interval = 1000 };
+    DateTime _onSince;
     readonly System.Windows.Forms.Timer _netTimer = new() { Interval = 4000 };
     readonly RegisteredWaitHandle _quitWait, _showWait;
 
@@ -40,25 +41,28 @@ sealed class TrayApp : ApplicationContext
     LinkMonitor? _link;            // yalnızca panel ya da gösterge açıkken ölçülür
     Provider? _provider;
     LinkStats _stats;
+    CancellationTokenSource? _check;
+    CheckView? _checkView;
+    bool _checkUnseen;             // sonuç panel kapalıyken geldi; panel açılınca doğrudan o sayfa gelsin
 
     public TrayApp(EventWaitHandle quit, EventWaitHandle show, string? startArg)
     {
         using (new Control()) { }                      // WinForms eşitleme bağlamını kurar
         _ui = SynchronizationContext.Current!;
-        _sites = _cfg.ToSiteList();
+        _sites = _cfg.ToSiteList(); _apps = InstalledApps(); LoadLogos();
         _panel = new()
         {
-            Toggle = async () => await ToggleAsync(), OpenDiscord = () => Try(OpenDiscord), EditSites = () => Try(EditSites),
-            ToggleDiscord = () => Choose(() => _cfg.Discord = !_cfg.Discord), ToggleRoblox = () => Choose(() => _cfg.Roblox = !_cfg.Roblox),
+            Toggle = async () => await ToggleAsync(), OpenApp = id => Try(() => OpenApp(id)), EditSites = () => Try(EditSites),
+            ToggleApp = id => Choose(() => _cfg.Apps[id] = !_cfg.IsOn(id)),
             ToggleAll = () => Choose(() => _cfg.AllBlocked = !_cfg.AllBlocked),
-            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, ToggleTheme = () => { _cfg.DarkTheme = !_cfg.DarkTheme; Try(_cfg.Save); Refresh(); }, TogglePing = () => { _cfg.PingMeter = !_cfg.PingMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, ToggleLoss = () => { _cfg.LossMeter = !_cfg.LossMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, PickColor = c => { _cfg.Color = c; Try(_cfg.Save); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo(),
+            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, ToggleTheme = () => { _cfg.DarkTheme = !_cfg.DarkTheme; Try(_cfg.Save); Refresh(); }, TogglePing = () => { _cfg.PingMeter = !_cfg.PingMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, ToggleLoss = () => { _cfg.LossMeter = !_cfg.LossMeter; Try(_cfg.Save); ShowMeter(); Refresh(); }, StartCheck = async () => await CheckLineAsync(), FindApps = async () => await FindAppsAsync(), PickColor = c => { _cfg.Color = c; Try(_cfg.Save); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), 
         };
 
         // Sağ tık: kısa menü. Günlük yalnızca Shift basılıyken görünür.
         var menu = new ContextMenuStrip { ShowImageMargin = false };
         _toggle.Click += async (_, _) => await ToggleAsync();
         _log2.Click += (_, _) => new LogForm(LogText()).Show();
-        menu.Items.AddRange([_toggle, _log2, new ToolStripMenuItem("Çıkış", null, (_, _) => ExitThread())]);
+        menu.Items.AddRange([_toggle, _log2, new ToolStripMenuItem("Çıkış", null, (_, _) => _ui.Post(_ => ShowPanel(quitting: true), null))]);
         menu.Opening += (_, _) => { _toggle.Text = _proxy is null ? "Aç" : "Kapat"; _log2.Visible = Control.ModifierKeys.HasFlag(Keys.Shift); };
         _tray.ContextMenuStrip = menu;
         _tray.MouseClick += (_, e) =>
@@ -70,8 +74,9 @@ sealed class TrayApp : ApplicationContext
         _tray.Visible = true;
         if (Program.Trial is null) FixAutostartPath();
 
-        _linkTimer.Tick += (_, _) => { LinkDiscord(); Try(RescueDiscord); };
-        _netTimer.Tick += async (_, _) => { _netTimer.Stop(); _link?.Reset(); _provider = null; await NetworkChangedAsync(); };
+        _robloxTimer.Tick += (_, _) => Try(RescueRoblox);
+        _linkTimer.Tick += (_, _) => { FollowApps(); LinkDiscord(); Try(RescueDiscord); };
+        _netTimer.Tick += async (_, _) => { _netTimer.Stop(); _link?.Reset(); _provider = null; _check?.Cancel(); await NetworkChangedAsync(); };
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
         _tray.BalloonTipClicked += (_, _) => { if (_update != null) ShowPanel(); };
@@ -89,10 +94,12 @@ sealed class TrayApp : ApplicationContext
         _ui.Post(async _ => await ToggleAsync(), null);
     }
 
-    void ShowPanel()
+    void ShowPanel(bool quitting = false)
     {
         if (_closing) return;
-        Refresh(); _panel.Popup();
+        FollowApps(); Refresh(); if (quitting) { _panel.Popup(ask: true); return; }
+        _panel.Popup(_checkUnseen || _checkView is { Running: true } or { AppsBusy: true });
+        _checkUnseen = false;
         _ = MeasureAsync();
 #if DEBUG
         if (Program.Trial is { } dir)
@@ -141,13 +148,13 @@ sealed class TrayApp : ApplicationContext
         }
         Log($"Açıldı (127.0.0.1:{p.Port})");
         LinkDiscord();
-        _linkTimer.Start();
+        _onSince = DateTime.Now; _linkTimer.Start(); _robloxTimer.Start();
     }
 
     async Task TurnOffAsync()
     {
         _test?.Cancel(); _test = null;
-        _linkTimer.Stop();
+        _linkTimer.Stop(); _robloxTimer.Stop();
         DiscordApp.Unlink();
         Try(() => { SystemProxy.Restore(_cfg); Guard.ArmLogon(false); });
         var p = _proxy; _proxy = null;
@@ -218,7 +225,7 @@ sealed class TrayApp : ApplicationContext
     /// <summary>Kullanım sırasında tüm yöntemler başarısız olursa, en sık 10 dakikada bir yeniden seçer.</summary>
     void OnAllFailed() => _ui.Post(async _ =>
     {
-        if (_proxy is null || _test != null || Environment.TickCount64 - _lastTest < 600_000) return;
+        if (_proxy is null || _test != null || _sel.WorkedRecently || Environment.TickCount64 - _lastTest < 600_000) return;
         Log("Yöntemler çalışmamaya başladı, yeniden deneniyor");
         await TestAsync();
     }, null);
@@ -242,16 +249,31 @@ sealed class TrayApp : ApplicationContext
         if (_proxy != null)
         {
             SystemProxy.Enable(_proxy.Port, _cfg);
-            if (_cfg.Discord || _cfg.AllBlocked) LinkDiscord(); else DiscordApp.Unlink();
+            if (_cfg.IsOn("discord") || _cfg.AllBlocked) LinkDiscord(); else DiscordApp.Unlink();
         }
         Refresh();
     });
+
+    string _apps;
+    readonly Dictionary<string, Image?> _logos = [];
+    static string InstalledApps() => string.Join(',', AppList.All.Where(AppList.IsInstalled).Select(a => a.Id));
+    void LoadLogos() { foreach (var a in AppList.All) _logos[a.Id] = a.Logo?.Invoke(); }
+
+    /// <summary>Hekate açıkken bir uygulama kurulur ya da kaldırılırsa, seçilmemiş ayarlar ve logolar buna uyar.</summary>
+    void FollowApps()
+    {
+        var now = InstalledApps();
+        if (now == _apps) return;
+        _apps = now;
+        LoadLogos();
+        Choose(() => { });
+    }
 
     int _stuckTicks;
     /// <summary>Windows açılışında Discord bizden önce başlayıp güncelleme ekranında kaldıysa bir kez yeniden başlatır.</summary>
     void RescueDiscord()
     {
-        bool stuck = _state == AppState.On && _proxy != null && (_cfg.Discord || _cfg.AllBlocked) && DiscordApp.StuckInUpdater(_proxy.Port, out _);
+        bool stuck = _state == AppState.On && _proxy != null && (_cfg.IsOn("discord") || _cfg.AllBlocked) && DiscordApp.StuckInUpdater(_proxy.Port, out _);
         _stuckTicks = stuck ? _stuckTicks + 1 : 0;
         if (_stuckTicks < 3) return;       // engelsiz bir bağlantıda bu ekran birkaç saniyede kendisi geçer
         _stuckTicks = 0;
@@ -259,12 +281,17 @@ sealed class TrayApp : ApplicationContext
         DiscordApp.Open(_proxy!.Port);
     }
 
-    void LinkDiscord() { if (_proxy != null && (_cfg.Discord || _cfg.AllBlocked)) DiscordApp.Link(_proxy.Port); }
+    void LinkDiscord() { if (_proxy != null && (_cfg.IsOn("discord") || _cfg.AllBlocked)) DiscordApp.Link(_proxy.Port); }
 
-    void OpenDiscord()
+    void OpenApp(string id)
     {
-        if (_proxy is null || _state != AppState.On) return;
-        DiscordApp.Open(_proxy.Port);
+        if (_proxy != null && _state == AppState.On) AppList.All.First(a => a.Id == id).Open?.Invoke(_proxy.Port);
+    }
+
+    /// <summary>Kısayoldan ya da tarayıcıdan açılan Roblox da Hekate üzerinden gitsin.</summary>
+    void RescueRoblox()
+    {
+        if (_proxy != null && _state == AppState.On && (_cfg.IsOn("roblox") || _cfg.AllBlocked) && RobloxApp.Rescue(_proxy.Port, _onSince)) Log("Roblox Hekate'yi kullanmadan açılmıştı, yeniden başlatıldı");
     }
 
     static string RunCommand => $"\"{Environment.ProcessPath}\"";
@@ -300,8 +327,46 @@ sealed class TrayApp : ApplicationContext
         Refresh();
     }
 
-    void Refresh() => _panel.Bind(new(_state, _noInternet, DiscordApp.Installed, AutostartOn(), _cfg.Discord, _cfg.Roblox, _cfg.AllBlocked,
-        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme, _cfg.PingMeter, _cfg.LossMeter, _provider?.Name, _provider?.Ms, _stats.Ping, Palette.Of(_cfg.Color).Id));
+    void Refresh() => _panel.Bind(new(_state, _noInternet, AutostartOn(), _cfg.AllBlocked,
+        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : ""), _cfg.DarkTheme, _cfg.PingMeter, _cfg.LossMeter, _provider?.Name, _provider?.Ms, _stats.Ping, Palette.Of(_cfg.Color).Id) { Check = _checkView, Apps = [.. AppList.All.Select(a => new AppRow(a.Id, a.Name, a.Color, _logos.GetValueOrDefault(a.Id), _cfg.IsOn(a.Id), AppList.IsInstalled(a)))] });
+
+    /// <summary>"Sorun nerede?" ölçümü. Panel kapansa da sürer.</summary>
+    async Task CheckLineAsync()
+    {
+        if (_closing || _checkView is { Running: true } or { AppsBusy: true }) return;
+        using var cts = _check = new();
+        Show(new(true));
+        try
+        {
+            var progress = new Progress<LineReport>(r => { if (_checkView is { Running: true } && r.Done < 1) Show(new(true, r)); });
+            var end = await Task.Run(() => LineCheck.RunAsync(progress, cts.Token));
+            Log($"Sorun nerede: {end.Fault}, modem {Text(end.Modem)}, sağlayıcı {Text(end.Isp)}, internet {Text(end.Net)}, {end.Down:0.0}/{end.Up:0.0} Mbps");
+            _checkUnseen = !_panel.Visible;
+            Show(new(false, end));
+        }
+        catch (OperationCanceledException) { Show(new(false)); }
+        catch (Exception e) { Log("Hat ölçülemedi: " + e.GetBaseException().Message); Show(new(false)); }
+        finally { _check = null; }
+
+        void Show(CheckView v) { _checkView = v; if (!_closing) Refresh(); }
+        static string Text(Spot? s) => s is null ? "yok" : $"%{s.Loss:0.#} {s.Base}/{s.Typical}/{s.High} ms";
+    }
+
+    async Task FindAppsAsync()
+    {
+        if (_closing || _checkView is not { Running: false, AppsBusy: false } v) return;
+        using var cts = _check = new();
+        _checkView = v with { AppsBusy = true, Apps = null, AppsNote = null }; Refresh();
+        try { v = v with { Apps = await AppUsage.MeasureAsync(_cfg.Port, cts.Token), AppsNote = null }; }
+        catch (AppUsage.Refused) { v = v with { AppsNote = "İzin verilmedi, program listesi alınmadı." }; }
+        catch (OperationCanceledException) { v = v with { AppsNote = "Ağ değişti, yeniden dene." }; }
+        catch (Exception e) { Log("Program listesi alınamadı: " + e.GetBaseException().Message); v = v with { AppsNote = "Program listesi alınamadı." }; }
+        finally { _check = null; }
+        _checkView = v;
+        if (_closing) return;
+        Refresh();
+        if (!_panel.Visible) { _checkUnseen = true; ShowPanel(); }     // izin penceresi paneli kapatır; sonuçla geri gelsin
+    }
 
     /// <summary>Göstergeyi ayarlara uydurur.</summary>
     void ShowMeter()
@@ -409,13 +474,13 @@ sealed class TrayApp : ApplicationContext
     protected override async void ExitThreadCore()
     {
         if (_closing) return;
-        _closing = true;
+        _closing = true; _check?.Cancel();
         NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         SystemEvents.SessionEnding -= OnSessionEnding;
         _quitWait.Unregister(null); _showWait.Unregister(null);
         _panel.Hide();
         ShowMeter();
-        _netTimer.Dispose(); _linkTimer.Dispose(); _updateTimer.Dispose();
+        _netTimer.Dispose(); _linkTimer.Dispose(); _robloxTimer.Dispose(); _updateTimer.Dispose();
         try { await TurnOffAsync(); } catch (Exception e) { Debug.WriteLine(e); }
         Guard.Finish();
         _tray.Visible = false;

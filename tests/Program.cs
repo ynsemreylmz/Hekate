@@ -30,6 +30,7 @@ for (int i = 0; i < 20000; i++)
 }
 Check("bozuk veride çökmez (20.000 rastgele)", safe);
 var sel = new Selector(); var f = sel.Order("x")[0]; sel.Failure("x", f);
+var sw = new Selector(); bool swNew = sw.WorkedRecently; sw.Failure("a", f); bool swFail = sw.WorkedRecently; sw.Success("b", f); Check("tek site açılmayınca yeniden ölçülmez", !swNew && !swFail && sw.WorkedRecently);
 Check("başarısız yöntem sona gider", sel.Order("x")[0] != f && sel.Order("y")[0] == f);
 
 sel.NetworkBest = "sahte-3,tcp-1"; Check("testi geçenler sırayla öne gelir, hepsi listede kalır", sel.Order("z").Take(2).Select(x => x.Id).SequenceEqual(["sahte-3", "tcp-1"]) && sel.Order("z").Distinct().Count() == Strategy.All.Count);
@@ -87,6 +88,37 @@ if (args.Contains("--sahte"))
     down.Add(near); Check("yalnızca sunucu susarsa başkasına geçilir", await Steps(6) == new LinkStats(60, 0));
     all = true; lm.Reset(); Check("ping hiç yanıtlanmıyorsa kayıp denmez", await Steps(5) == default);
 }
+
+{   // sorun nerede?
+    int?[] Pings(int n, int lost, int ms, int slow = 0) => [.. Enumerable.Range(0, n).Select(i => i < lost ? (int?)null : i % 5 == 0 ? ms + slow : ms)];
+    Spot? S(int lost, int ms, int slow = 0) => Spot.From(Pings(150, lost, ms, slow));
+    LineReport R(Spot? modem, Spot? isp, Spot? net, double down = 0, double up = 0, bool wifi = false, bool online = true) => new(1, modem, isp, net, down, up, wifi, true, online);
+    Check("sorunsuz hat, tek tük kayıp sorun sayılmaz", R(S(0, 1), S(0, 14), S(2, 28)).Fault == Fault.None);
+    Check("Wi-Fi kaybı ve gecikmesi evde bulunur", R(S(14, 3), S(16, 15), S(15, 30), wifi: true).Diagnose() is (Fault.Home, "Sorun Wi-Fi'da", _) && R(S(0, 3, 90), S(0, 15, 95), S(0, 30, 100), 50, wifi: true).Fault == Fault.Home);
+    Check("sağlayıcı hattındaki kayıp bulunur", R(S(0, 1), S(11, 15), S(12, 30)).Fault == Fault.Isp);
+    Check("sağlayıcıdan sonraki kayıp bulunur", R(S(0, 1), S(0, 15), S(12, 30)).Fault == Fault.Beyond);
+    Check("dolu hat, indirme sürerken artan gecikmeden anlaşılır", R(S(0, 1), S(0, 15, 120), S(1, 30, 120), down: 90).Fault == Fault.Busy && R(S(0, 1), S(0, 15, 120), S(1, 30, 120)).Fault == Fault.Isp);
+    Check("pinge az yanıt veren duraklar suçlanmaz", R(S(60, 1), S(90, 15), S(0, 28)).Fault == Fault.None && R(S(0, 1), S(90, 15), S(9, 28)).Fault == Fault.AfterModem && R(S(90, 1), null, S(9, 28)).Fault == Fault.Somewhere);
+    Check("yanıt yoksa kayıp denmez", Spot.From(Pings(20, 20, 1)) is null && R(S(0, 1), null, null).Fault == Fault.Silent && R(null, null, null, online: false).Fault == Fault.Offline);
+}
+
+{   // program başına ağ kullanımı
+    byte[] Ev(int pid, int size, byte[] to, int port) => [.. BitConverter.GetBytes(pid), .. BitConverter.GetBytes(size), .. to, .. new byte[to.Length], (byte)(port >> 8), (byte)port, 1, 1, 0, 0, 0, 0];
+    byte[] web = [1, 2, 3, 4], me = [127, 0, 0, 1]; var six = IPAddress.Parse("2a00::1").GetAddressBytes();
+    var nu = new NetUsage(99, 48080);
+    nu.Add(11, Ev(5, 1000, web, 443)); nu.Add(10, Ev(5, 10, web, 443)); nu.Add(59, Ev(5, 200, six, 443)); nu.Add(43, Ev(7, 50, web, 9));
+    nu.Add(11, Ev(5, 7000, me, 48080)); nu.Add(11, Ev(5, 9999, me, 1234)); nu.Add(27, Ev(5, 9999, IPAddress.IPv6Loopback.GetAddressBytes(), 1)); nu.Add(11, Ev(99, 7000, web, 443)); nu.Add(15, Ev(5, 9999, web, 1)); nu.Add(11, [1, 2, 3]);
+    Check("ağ kullanımı programa yazılır, vekilden geçen de", nu.Result.OrderBy(x => x.Pid).SequenceEqual([new(5, 8200, 10), new(7, 50, 0)]));
+    var un = NetUsage.Unpack(NetUsage.Pack([("chrome", new(1, 50000, 0)), ("chrome", new(2, 60000, 100)), ("oyun\t\n", new(3, 900000, 0)), ("az", new(4, 90, 0))], 10) + "\nbozuk\t1\n\t\t\t", (_, n) => n);
+    Check("program listesi birleşir ve sıralanır", un.Count == 2 && un[0] == new AppRate("oyun  ", 90000, 0) && un[1] == new AppRate("chrome", 11000, 10));
+}
+if (args is ["--sorun"])
+{   // gerçek hat
+    var w = System.Diagnostics.Stopwatch.StartNew(); var rep = await LineCheck.RunAsync(null, default, 20);
+    Console.WriteLine($"{w.Elapsed.TotalSeconds:0.0} sn\nmodem {rep.Modem}\nsaglayici {rep.Isp}\ninternet {rep.Net}\nindirme {rep.Down:0.0} yukleme {rep.Up:0.0} wifi {rep.Wifi}\n{rep.Diagnose()}"); return bad;
+}
+if (args is ["--etl", var etl]) { var n = new NetUsage(0, 0); Console.WriteLine($"okunan olay {n.Read(etl, null)}, ag {n.Result.Count}"); return 0; }
+if (args is ["--dinle"]) { try { new NetUsage(0, 0).Listen(TimeSpan.FromSeconds(3)); Console.WriteLine("dinlendi"); } catch (System.ComponentModel.Win32Exception e) { Console.WriteLine($"kod {e.NativeErrorCode}"); } return 0; }
 
 {   // internet sağlayıcısı
     Check("sağlayıcı adı kayıttan okunur", Provider.Clean("43260 | TR | ripencc | 2007-07-04 | AS43260 - DGN TEKNOLOJI A.S., TR") == "DGN TEKNOLOJI" && Provider.Clean("47524 | TR | ripencc | 2008-07-02 | AS-TURKSAT - AS-TURKSAT, TR") == "AS-TURKSAT" && Provider.Clean("bozuk") is null && Provider.Clean(null) is null);

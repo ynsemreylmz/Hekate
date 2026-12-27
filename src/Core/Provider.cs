@@ -84,7 +84,7 @@ public sealed class Provider(SecureDns dns)
         Ms = best;
     }
 
-    static async Task<(IPAddress? Ip, bool Reached, int Ms)> SendAsync(IPAddress to, int ttl)
+    internal static async Task<(IPAddress? Ip, bool Reached, int Ms)> SendAsync(IPAddress to, int ttl)
     {
         try
         {

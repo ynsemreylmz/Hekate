@@ -28,8 +28,13 @@ public sealed class Selector
             .OrderBy(x => x.fails).ThenBy(x => x.rank).Select(x => x.s).ToList();
     }
 
+    long _lastSuccess = long.MinValue;
+    /// <summary>Son bir dakikada açılan site oldu mu? Olduysa tek bir sitenin açılmaması yöntemlerin bozulduğu anlamına gelmez.</summary>
+    public bool WorkedRecently => Interlocked.Read(ref _lastSuccess) is > long.MinValue and var t && Environment.TickCount64 - t < 60_000;
+
     public void Success(string host, Strategy s)
     {
+        Interlocked.Exchange(ref _lastSuccess, Environment.TickCount64);
         if (_good.Count > 5000) _good.Clear();
         _good[host] = s.Id;
         _fails.TryRemove((host, s.Id), out _);
