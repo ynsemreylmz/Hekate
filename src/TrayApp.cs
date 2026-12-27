@@ -1,0 +1,374 @@
+using System.Diagnostics;
+using System.Net.NetworkInformation;
+using Hekate.Core;
+using Microsoft.Win32;
+
+namespace Hekate;
+
+sealed class TrayApp : ApplicationContext
+{
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "Hekate";
+
+    readonly Settings _cfg = Settings.Load();
+    readonly SecureDns _dns = new();
+    readonly Selector _sel = new();
+    readonly BlockDetector _detector = new();
+    readonly Queue<string> _log = new();
+    readonly SynchronizationContext _ui;
+    readonly NotifyIcon _tray = new();
+    readonly FlyoutPanel _panel;
+    readonly ToolStripMenuItem _toggle = new(), _log2 = new("Günlük");
+    readonly System.Windows.Forms.Timer _linkTimer = new() { Interval = 3000 };
+    readonly System.Windows.Forms.Timer _netTimer = new() { Interval = 4000 };
+    readonly RegisteredWaitHandle _quitWait, _showWait;
+
+    volatile SiteList _sites;
+    ProxyServer? _proxy;
+    CancellationTokenSource? _test;
+    string? _network;
+    long _lastTest;
+    bool _busy, _closing, _noInternet;
+    AppState _state;
+
+    readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 20_000 };   // ilk denetim açılıştan biraz sonra, sonra günde bir
+    UpdateManifest? _update;
+    string? _updateText;
+    string _updateNote = "";
+    bool _updating;
+
+    public TrayApp(EventWaitHandle quit, EventWaitHandle show, string? startArg)
+    {
+        using (new Control()) { }                      // WinForms eşitleme bağlamını kurar
+        _ui = SynchronizationContext.Current!;
+        _sites = _cfg.ToSiteList();
+        _panel = new()
+        {
+            Toggle = async () => await ToggleAsync(), OpenDiscord = () => Try(OpenDiscord), EditSites = () => Try(EditSites),
+            ToggleDiscord = () => Choose(() => _cfg.Discord = !_cfg.Discord), ToggleRoblox = () => Choose(() => _cfg.Roblox = !_cfg.Roblox),
+            ToggleAll = () => Choose(() => _cfg.AllBlocked = !_cfg.AllBlocked),
+            ToggleAutostart = () => { Try(ToggleAutostart); Refresh(); }, Quit = ExitThread, InstallUpdate = async () => await UpdateAsync(), CheckUpdate = async () => await CheckUpdateAsync(manual: true), DiscordLogo = DiscordApp.Logo(), RobloxLogo = DiscordApp.RobloxLogo(),
+        };
+
+        // Sağ tık: kısa menü. Günlük yalnızca Shift basılıyken görünür.
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        _toggle.Click += async (_, _) => await ToggleAsync();
+        _log2.Click += (_, _) => new LogForm(LogText()).Show();
+        menu.Items.AddRange([_toggle, _log2, new ToolStripMenuItem("Çıkış", null, (_, _) => ExitThread())]);
+        menu.Opening += (_, _) => { _toggle.Text = _proxy is null ? "Aç" : "Kapat"; _log2.Visible = Control.ModifierKeys.HasFlag(Keys.Shift); };
+        _tray.ContextMenuStrip = menu;
+        _tray.MouseClick += (_, e) =>
+        {
+            // Panel açıkken simgeye basınca odak kaybıyla kapanır; hemen yeniden açılmasın.
+            if (e.Button == MouseButtons.Left && (DateTime.UtcNow - _panel.HiddenAt).TotalMilliseconds > 300) ShowPanel();
+        };
+        SetState(AppState.Off);
+        _tray.Visible = true;
+        if (Program.Trial is null) FixAutostartPath();
+
+        _linkTimer.Tick += (_, _) => { LinkDiscord(); Try(RescueDiscord); };
+        _netTimer.Tick += async (_, _) => { _netTimer.Stop(); await NetworkChangedAsync(); };
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+        SystemEvents.SessionEnding += OnSessionEnding;
+        _tray.BalloonTipClicked += (_, _) => { if (_update != null) ShowPanel(); };
+        _updateTimer.Tick += async (_, _) => { _updateTimer.Interval = 24 * 3600 * 1000; Updater.CleanUp(); await CheckUpdateAsync(manual: false); };
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("HEKATE_OTOMATIK") == "1") _updateTimer.Interval = 3000;
+#endif
+        _updateTimer.Start();
+        if (startArg == "--guncellendi") { Log($"{Updater.Current} sürümüne güncellendi"); Balloon($"Hekate {Updater.Current} sürümüne güncellendi.", ToolTipIcon.Info); }
+        if (startArg == "--guncellenemedi") { Log("Güncelleme kurulamadı, önceki sürüm geri kondu"); Balloon("Güncelleme kurulamadı, önceki sürümle devam ediliyor.", ToolTipIcon.Warning); }
+        _quitWait = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => _ui.Post(_ => ExitThread(), null), null, Timeout.Infinite, true);
+        _showWait = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => _ui.Post(_ => ShowPanel(), null), null, Timeout.Infinite, false);
+        Try(Guard.Start);
+        _ui.Post(async _ => await ToggleAsync(), null);
+    }
+
+    void ShowPanel()
+    {
+        if (_closing) return;
+        Refresh(); _panel.Popup();
+#if DEBUG
+        if (Program.Trial is { } dir)
+        {
+            using var b = new Bitmap(_panel.Width, _panel.Height);
+            _panel.DrawToBitmap(b, new(Point.Empty, _panel.Size));
+            b.Save(Path.Combine(dir, "canli.png"));
+            File.WriteAllText(Path.Combine(dir, "canli.txt"), $"{_state} {_panel.Bounds} ekran={Screen.PrimaryScreen!.WorkingArea} dpi={_panel.DeviceDpi}\n{LogText()}");
+        }
+#endif
+    }
+
+    void Try(Action a)
+    {
+        try { a(); }
+        catch (Exception e) { Log("Hata: " + e.Message); Balloon(e.Message, ToolTipIcon.Error); }
+    }
+
+    // ---- aç / kapat ----
+    async Task ToggleAsync()
+    {
+        if (_busy || _closing) return;
+        _busy = true;
+        try { if (_proxy is null) await TurnOnAsync(); else await TurnOffAsync(); }
+        catch (Exception e)
+        {
+            Log("Hata: " + e.Message);
+            await TurnOffAsync();
+            SetState(AppState.Problem);
+            Balloon(e.Message, ToolTipIcon.Error);
+        }
+        finally { _busy = false; }
+        if (_proxy != null) await UseNetworkAsync();
+    }
+
+    async Task TurnOnAsync()
+    {
+        var p = new ProxyServer(_dns, _sel, _detector, () => _sites, Log);
+        p.Start(_cfg.Port);
+        _proxy = p;
+        Try(() => Guard.ArmLogon(true));
+        if (!SystemProxy.Enable(p.Port, _cfg))
+        {
+            await TurnOffAsync();
+            throw new InvalidOperationException("Bu bilgisayarda başka bir ağ aracı açık. Onu kapatıp yeniden dene.");
+        }
+        Log($"Açıldı (127.0.0.1:{p.Port})");
+        LinkDiscord();
+        _linkTimer.Start();
+    }
+
+    async Task TurnOffAsync()
+    {
+        _test?.Cancel(); _test = null;
+        _linkTimer.Stop();
+        DiscordApp.Unlink();
+        Try(() => { SystemProxy.Restore(_cfg); Guard.ArmLogon(false); });
+        var p = _proxy; _proxy = null;
+        if (p != null) { await p.DisposeAsync(); Log("Kapatıldı"); }
+        SetState(AppState.Off);
+    }
+
+    // ---- ağ ve otomatik seçim ----
+    void OnNetworkChanged(object? s, EventArgs e) => _ui.Post(_ => { if (!_closing) { _netTimer.Stop(); _netTimer.Start(); } }, null);
+
+    async Task NetworkChangedAsync()
+    {
+        if (_proxy is null) return;
+        if (await Task.Run(NetworkId.Current) == _network) return;
+        Log("Ağ değişti");
+        await UseNetworkAsync();
+    }
+
+    async Task UseNetworkAsync()
+    {
+        _network = await Task.Run(NetworkId.Current);
+        _dns.Clear(); _sel.Reset(); _detector.Reset(); FakePacket.Forget();
+        _sel.NetworkBest = _sel.NetworkBestLegacy = null;
+        if (_proxy is null) return;
+        if (_network is null) { SetState(AppState.Problem, noInternet: true); return; }
+        _ = Task.Run(() => _detector.LearnAsync(_dns, CancellationToken.None));
+        // "yöntemler|TLS 1.2 yöntemleri"; ilk sürümün "|" içermeyen kaydı yeniden test edilir.
+        if (_cfg.Networks.TryGetValue(_network, out var saved) && saved.Split('|') is [var a, var b] && Strategy.Find(a.Split(',')[0]) != null)
+        {
+            _sel.NetworkBest = a; _sel.NetworkBestLegacy = b.Length > 0 ? b : null;
+            SetState(AppState.On);
+            return;
+        }
+        await TestAsync();
+    }
+
+    async Task TestAsync()
+    {
+        if (_proxy is null) return;
+        _test?.Cancel();
+        var cts = _test = new CancellationTokenSource();
+        _lastTest = Environment.TickCount64;
+        SetState(AppState.Preparing);
+        try
+        {
+            var hosts = _sites.Items.Where(SiteList.Discord.Concat(SiteList.Roblox).Contains).Concat(["discord.com", "www.roblox.com", "www.wattpad.com"]).Distinct().Take(4).ToList();
+            var res = await Task.Run(() => new AutoTester(_dns, Log) { AvoidGoodbyeDpi = Process.GetProcessesByName("goodbyedpi").Length > 0 }.RunAsync(hosts, null, cts.Token), cts.Token);
+            if (_test != cts || cts.IsCancellationRequested || _proxy is null) return;
+            _test = null;
+            if ((AutoTester.Best(res, false) ?? AutoTester.Best(res, true)) is not { } best)
+            {
+                Log(res.Count == 0 ? "Güvenli DNS'e ulaşılamadı" : "Çalışan yöntem bulunamadı");
+                SetState(AppState.Problem);
+                return;
+            }
+            _sel.Reset();
+            var old = AutoTester.Best(res, true);
+            _sel.NetworkBest = AutoTester.Ranked(res, best.Legacy);
+            _sel.NetworkBestLegacy = AutoTester.Ranked(res, true);
+            if (_network != null) { _cfg.Networks[_network] = $"{_sel.NetworkBest}|{_sel.NetworkBestLegacy}"; Try(_cfg.Save); }
+            Log($"Seçilen: {best.Strategy.Name} ({best.Passed}/{best.Total} site), TLS 1.2 için: {old?.Strategy.Name ?? "bulunamadı"}");
+            SetState(AppState.On);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Log("Test hatası: " + e.Message); _test = null; SetState(AppState.Problem); }
+    }
+
+    /// <summary>Kullanım sırasında tüm yöntemler başarısız olursa, en sık 10 dakikada bir yeniden seçer.</summary>
+    void OnAllFailed() => _ui.Post(async _ =>
+    {
+        if (_proxy is null || _test != null || Environment.TickCount64 - _lastTest < 600_000) return;
+        Log("Yöntemler çalışmamaya başladı, yeniden deneniyor");
+        await TestAsync();
+    }, null);
+
+    // ---- menü işlemleri ----
+    void EditSites()
+    {
+        using var f = _cfg.AllBlocked
+            ? new SitesForm("Hariç tutulan siteler", "Bu sitelere hiç dokunulmaz", _cfg.Excluded)
+            : new SitesForm("Kendi sitelerim", "Açılmasını istediğin siteler, her satıra bir tane", _cfg.Sites);
+        if (f.ShowDialog() != DialogResult.OK) return;
+        Choose(() => { if (_cfg.AllBlocked) _cfg.Excluded = f.Result; else _cfg.Sites = f.Result; });
+    }
+
+    /// <summary>Seçimi kaydeder ve kapatıp açmaya gerek kalmadan uygular.</summary>
+    void Choose(Action change) => Try(() =>
+    {
+        change();
+        _cfg.Save();
+        _sites = _cfg.ToSiteList();
+        if (_proxy != null)
+        {
+            SystemProxy.Enable(_proxy.Port, _cfg);
+            if (_cfg.Discord || _cfg.AllBlocked) LinkDiscord(); else DiscordApp.Unlink();
+        }
+        Refresh();
+    });
+
+    int _stuckTicks;
+    /// <summary>Windows açılışında Discord bizden önce başlayıp güncelleme ekranında kaldıysa bir kez yeniden başlatır.</summary>
+    void RescueDiscord()
+    {
+        bool stuck = _state == AppState.On && _proxy != null && (_cfg.Discord || _cfg.AllBlocked) && DiscordApp.StuckInUpdater(_proxy.Port, out _);
+        _stuckTicks = stuck ? _stuckTicks + 1 : 0;
+        if (_stuckTicks < 3) return;       // engelsiz bir bağlantıda bu ekran birkaç saniyede kendisi geçer
+        _stuckTicks = 0;
+        Log("Discord güncelleme ekranında kalmıştı, yeniden başlatıldı");
+        DiscordApp.Open(_proxy!.Port);
+    }
+
+    void LinkDiscord() { if (_proxy != null && (_cfg.Discord || _cfg.AllBlocked)) DiscordApp.Link(_proxy.Port); }
+
+    void OpenDiscord()
+    {
+        if (_proxy is null || _state != AppState.On) return;
+        DiscordApp.Open(_proxy.Port);
+    }
+
+    static string RunCommand => $"\"{Environment.ProcessPath}\"";
+    static bool AutostartOn()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+        return string.Equals(k?.GetValue(RunName) as string, RunCommand, StringComparison.OrdinalIgnoreCase);
+    }
+    static void ToggleAutostart()
+    {
+        using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (AutostartOn()) k.DeleteValue(RunName, false); else k.SetValue(RunName, RunCommand);
+    }
+
+    /// <summary>Dosya taşındıysa ya da yeni sürüm açıldıysa otomatik başlatma onu göstersin.</summary>
+    void FixAutostartPath() => Try(() =>
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey, true);
+        if (k is null) return;
+        bool old = k.GetValue("DpiTepsi") != null;        // eski addaki kayıt
+        if (old) k.DeleteValue("DpiTepsi", false);
+        if (old || k.GetValue(RunName) is string v && v != RunCommand) k.SetValue(RunName, RunCommand);
+    });
+
+    // ---- görünüm ----
+    void SetState(AppState s, bool noInternet = false)
+    {
+        _state = s; _noInternet = noInternet;
+        _tray.Text = "Hekate - " + s switch { AppState.On => "Açık", AppState.Preparing => "Hazırlanıyor", AppState.Problem => noInternet ? "İnternet yok" : "Bağlanılamadı", _ => "Kapalı" };
+        var old = _tray.Icon;
+        _tray.Icon = IconArt.Tray(s);
+        old?.Dispose();
+        Refresh();
+    }
+
+    void Refresh() => _panel.Bind(new(_state, _noInternet, DiscordApp.Installed, AutostartOn(), _cfg.Discord, _cfg.Roblox, _cfg.AllBlocked,
+        _updateText, $"Sürüm {Updater.Current}" + (Updater.Enabled ? " · " + (_updateNote.Length > 0 ? _updateNote : "Güncelleme denetle") : "")));
+
+    // ---- güncelleme ----
+    async Task CheckUpdateAsync(bool manual)
+    {
+        if (!Updater.Enabled || _updating || _closing) return;
+        if (manual) { _updateNote = "Denetleniyor"; Refresh(); }
+        try
+        {
+            _update = await Updater.CheckAsync(CancellationToken.None);
+            _updateNote = _update is null ? "Güncel" : "Yeni sürüm var";
+            _updateText = _update is null ? null : $"Yeni sürüm hazır: {_update.Version}";
+        }
+        catch (Exception e) { Log("Güncelleme denetlenemedi: " + e.GetBaseException().Message); _updateNote = manual ? "Denetlenemedi" : ""; }
+        if (_closing) return;
+        if (_update != null && _cfg.NotifiedVersion != _update.Version.ToString())
+        {
+            _cfg.NotifiedVersion = _update.Version.ToString(); Try(_cfg.Save);
+            Balloon($"Yeni sürüm hazır: {_update.Version}. Güncellemek için tıkla.", ToolTipIcon.Info);
+        }
+        Refresh();
+#if DEBUG
+        if (_update != null && Environment.GetEnvironmentVariable("HEKATE_OTOMATIK") == "1") await UpdateAsync();
+#endif
+    }
+
+    async Task UpdateAsync()
+    {
+        if (_update is not { } m || _updating || _closing) return;
+        _updating = true;
+        try
+        {
+            _updateText = "İndiriliyor"; Refresh();
+            int last = -1;
+            await Updater.DownloadAndStartAsync(m, new Progress<int>(p => { if (p == last || !_updating) return; last = p; _updateText = $"İndiriliyor %{p}"; Refresh(); }), CancellationToken.None);
+            Log($"{m.Version} kuruluyor");
+            ExitThread();
+        }
+        catch (Exception e)
+        {
+            _updating = false;
+            Log("Güncelleme yapılamadı: " + e.GetBaseException().Message);
+            _updateText = "Güncellenemedi, yeniden dene"; Refresh();
+            if (e is IOException) Balloon(e.Message, ToolTipIcon.Error);
+        }
+    }
+
+    void Balloon(string text, ToolTipIcon icon) => _tray.ShowBalloonTip(5000, "Hekate", text, icon);
+
+    /// <summary>Günlük yalnızca bellekte tutulur, diske yazılmaz.</summary>
+    void Log(string m)
+    {
+        lock (_log) { _log.Enqueue($"{DateTime.Now:HH:mm:ss}  {m}"); while (_log.Count > 400) _log.Dequeue(); }
+        if (m.EndsWith(ProxyServer.AllFailedText, StringComparison.Ordinal)) OnAllFailed();
+    }
+    string LogText() { lock (_log) return string.Join(Environment.NewLine, _log); }
+
+    // ---- kapanış ----
+    void OnSessionEnding(object s, SessionEndingEventArgs e) => Try(() => { DiscordApp.Unlink(); SystemProxy.Restore(_cfg); Guard.ArmLogon(false); });
+
+    protected override async void ExitThreadCore()
+    {
+        if (_closing) return;
+        _closing = true;
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+        SystemEvents.SessionEnding -= OnSessionEnding;
+        _quitWait.Unregister(null); _showWait.Unregister(null);
+        _panel.Hide();
+        _netTimer.Dispose(); _linkTimer.Dispose(); _updateTimer.Dispose();
+        try { await TurnOffAsync(); } catch (Exception e) { Debug.WriteLine(e); }
+        Guard.Finish();
+        _tray.Visible = false;
+        _tray.Dispose();
+        _dns.Dispose();
+        _panel.Dispose();
+        base.ExitThreadCore();
+    }
+}

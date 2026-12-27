@@ -1,0 +1,14 @@
+*.exe
+*.key
+*.pem
+*.pfx
+*.user
+*.zip
+.claude/
+.vs/
+bin/
+cikti/
+obj/
+taslak/*
+yayin/
+!taslak/arayuz.png
