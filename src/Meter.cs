@@ -76,13 +76,26 @@ sealed class Meter : IDisposable
 
         float k = GetDpiForWindow(bar) / 96f;
         var size = new Size((int)(WidthOf(_ping, _loss) * k), b.Height);
-        int gap = (int)(Gap * k), x = t.Left - size.Width - gap;
+        int gap = (int)(Gap * k), x = FreeEdge(bar, t.Left) - size.Width - gap;
         if (_tick++ % 4 == 0 && OnScreen(b)) x = Dodge(bar, b, new(new(x, b.Top), size), gap); else if (_at.Width > 0) x = Math.Min(x, b.Left + _at.X);
         var at = new Rectangle(new(x - b.Left, 0), size);
         bool light = LightTaskbar(), moved = at != _at, redraw = at.Size != _at.Size || light != _light;
         _at = at; _light = light;
         if (redraw) Paint();
         if (moved || GetWindow(_win.Handle, 3) != 0) SetWindowPos(_win.Handle, 0, at.X, at.Y, at.Width, at.Height, 0x50);
+    }
+
+    /// <summary>
+    /// Simgelerin solundaki boş yerin sağ sınırı. Windows 10'un haberler ve hava durumu düğmesi açıksa onun solu olur.
+    /// Düğme explorer'ın olduğu için <see cref="Dodge"/> onu görmez; arama kutusundaki aynı sınıftan simge çubuğun doğrudan alt penceresi olmadığından karışmaz.
+    /// </summary>
+    static int FreeEdge(nint bar, int edge)
+    {
+        int free = edge;
+        foreach (var cls in (string[])["DynamicContent1", "DynamicContent2"])
+            for (nint h = 0; (h = FindWindowExW(bar, h, cls, null)) != 0;)
+                if (IsWindowVisible(h) && GetWindowRect(h, out var r) && r.Width > 0 && r.Left < edge) free = Math.Min(free, r.Left);
+        return free;
     }
 
     /// <summary>Çubuk şu an ekranda tam görünüyor mu? Gizliyken komşu göstergeler aranmaz, son yer korunur.</summary>
